@@ -99,6 +99,26 @@ def present(folders):
     return have
 
 
+def unseen(folders, before):
+    """The folders whose videos cannot be seen now, with why: under /media on a drive that is not mounted, not
+    readable, or holding less than half the videos it held at the last look (2026-11-16: crowd-tue-5 dropped off for
+    a while, its 38k videos looked missing and 29 were downloaded again onto crowd-tue-3). Also returns how many videos
+    each folder holds now, for the next look."""
+    gone, now = [], {}
+    for d in dict.fromkeys(folders):
+        if not mounted(d):
+            gone.append((d, 'drive not mounted'))
+            continue
+        try:
+            now[d] = sum(1 for f in os.listdir(d) if f.endswith('.mp4')) if os.path.isdir(d) else 0
+        except OSError as e:
+            gone.append((d, f'not readable ({e.strerror})'))
+            continue
+        if before.get(d, 0) >= 100 and now[d] < before[d] / 2:
+            gone.append((d, f'{now[d]} videos, {before[d]} at the last look'))
+    return gone, now
+
+
 def mounted(folder):
     """False for a folder under /media whose drive is not mounted (it would fill the system disk instead)."""
     parts = os.path.abspath(folder).split(os.sep)
@@ -176,7 +196,7 @@ def main():
     per_hour, done_at = setting('download_per_hour', 30), []
     log(f'drives in order: {drives} (each until {reserve} GB is left); file server first: {use_ftp}')
     h = None
-    checked, todo, streak, wait = 0.0, [], 0, BLOCKED_S
+    checked, todo, streak, wait, counts = 0.0, [], 0, BLOCKED_S, {}
     try:
         with open(FAILED) as f:
             failed = {v: t for v, t in json.load(f).items() if time.time() - t < RETRY_S}
@@ -192,6 +212,15 @@ def main():
         pass
     while True:
         if time.time() - checked >= CHECK_S or not todo:
+            gone, now = unseen(list(folders) + list(drives), counts)
+            if gone:  # its videos would look missing and be downloaded again: wait until it is back
+                log('waiting an hour, videos not visible in: ' + '; '.join(f'{d} ({why})' for d, why in gone))
+                if args.dry_run or args.once:
+                    return
+                report(status, drives, state='a drive is missing', current=None, until=time.time() + CHECK_S)
+                time.sleep(CHECK_S)
+                continue
+            counts.update(now)
             checked, have = time.time(), present(list(folders) + list(drives))
             todo = [v for v in mapping_videos() if v not in have and time.time() - failed.get(v, 0) > RETRY_S]
             log(f'{len(todo)} videos to download')
