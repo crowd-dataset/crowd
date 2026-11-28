@@ -17,10 +17,12 @@ from requests.exceptions import RequestException
 import ast
 import contextlib
 import fcntl
+import gzip
 import html
 import io
 import json
 import math
+import threading
 import time
 import re
 import unicodedata
@@ -81,7 +83,8 @@ def _build_locality_index(_mtime_ns):
     index = []
     seen = set()
 
-    for _, row in df.iterrows():
+    cols = [c for c in ("locality", "state", "country", "iso3", "locality_aka") if c in df.columns]
+    for row in df[cols].to_dict("records"):  # iterrows took most of the 1.2 s (10.8k rows)
         locality = row.get("locality")
         state = row.get("state")
         country = row.get("country")
@@ -124,6 +127,44 @@ def _mtime_ns(path):
 
 def get_locality_index():
     return _build_locality_index(_mtime_ns(FILE_PATH))
+
+
+@lru_cache(maxsize=1)
+def _locality_list(_mtime_ns):
+    """The whole index for the page ([name, state, country, iso3] each), as JSON and gzipped."""
+    rows = [[e["locality"], e["state"], e["country"], e["iso3"]] for _, e in _build_locality_index(_mtime_ns)]
+    raw = json.dumps(rows, separators=(",", ":"), ensure_ascii=False).encode()
+    return raw, gzip.compress(raw)
+
+
+_warmed = [None]  # the mapping version whose list is being built or ready
+
+
+@app.context_processor
+def _locality_version():
+    """locality_v for the page's address of the list: a save gives a new one. A new version's list is built in the
+    background right away, so it is ready when the page asks for it."""
+    v = _mtime_ns(FILE_PATH)
+    if _warmed[0] != v:
+        _warmed[0] = v
+        threading.Thread(target=_locality_list, args=(v,), daemon=True).start()
+    return dict(locality_v=v)
+
+
+@app.route("/autocomplete/all")
+def autocomplete_all():
+    """Every locality and alt name at once: the page filters them as one types, with no request per key (user,
+    2026-11-28: suggestions came slowly through the tunnel, each key a request; 2 letters gave 700 of them, 80 KB).
+    The browser keeps it for a day under ?v=the mapping's version."""
+    v = _mtime_ns(FILE_PATH)
+    raw, gz = _locality_list(v)
+    zipped = "gzip" in request.headers.get("Accept-Encoding", "")
+    resp = app.response_class(gz if zipped else raw, mimetype="application/json")
+    if zipped:
+        resp.headers["Content-Encoding"] = "gzip"
+    resp.headers["Vary"] = "Accept-Encoding"
+    resp.headers["Cache-Control"] = "private, max-age=86400" if request.args.get("v") == str(v) else "no-cache"
+    return resp
 
 
 @app.route("/autocomplete/localities")
