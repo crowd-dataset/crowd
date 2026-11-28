@@ -814,74 +814,98 @@ background:#fff;color:#222;font-size:13px;cursor:pointer}
 const input = document.getElementById("locality");
 const box = document.getElementById("locality-suggestions");
 
-let reqId = 0;
+// every locality at once (cached by the browser until the mapping changes), filtered here as one types: a request
+// per key through the tunnel was slow (user, 2026-11-28); the old per-query address is the fallback
+const SHOWN = 100;
+let ALL = null, loading = null, reqId = 0;
 
-input.addEventListener("input", async () => {
-    const q = input.value.trim();
-    // invalidates any in-flight request, so only the newest one renders
-    const myReq = ++reqId;
+function loadAll() {
+    if (!loading) {
+        loading = fetch("/autocomplete/all?v={{ locality_v }}")
+            .then(r => r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`)))
+            .then(rows => {
+                ALL = rows.map(([locality, state, country, iso3]) => ({
+                    locality, state, country, iso3, name: locality.toLowerCase(),
+                    label: state ? `${locality}, ${state}, ${country} (${iso3})` : `${locality}, ${country} (${iso3})`
+                }));
+            })
+            .catch(err => { console.error("Locality list:", err); loading = null; });
+    }
+    return loading;
+}
+
+function matching(q) {
+    const hits = ALL.filter(e => e.name.includes(q));
+    hits.sort((a, b) => (!a.name.startsWith(q) - !b.name.startsWith(q)) || (a.name < b.name ? -1 : a.name > b.name));
+    return hits;
+}
+
+function hideSuggestions() {
     box.innerHTML = "";
     box.classList.remove("has-items");
+}
 
-    if (q.length < 2) return;
+function showSuggestions(localities) {
+    hideSuggestions();
+    const seen = new Set();
+    const frag = document.createDocumentFragment();
+    for (const item of localities) {
+        const key = [item.locality?.toLowerCase(), item.state?.toLowerCase() || "", item.country?.toLowerCase()].join("|");
+        if (seen.has(key)) continue;
+        seen.add(key);
+        if (seen.size > SHOWN) break;
 
-    try {
-        const res = await fetch(`/autocomplete/localities?q=${encodeURIComponent(q)}`);
-        const localities = await res.json();
+        const div = document.createElement("div");
+        div.textContent = item.label;
+        div.onclick = () => {
+            // Always put only the locality name in the locality field
+            input.value = item.locality;
 
-        if (myReq !== reqId) return;
+            // Put state (if any) into the separate state field
+            const stateInput = document.getElementById("state");
+            if (stateInput) {
+                stateInput.value = item.state || "";
+            }
 
-        if (localities.length === 0) return;
-
-        const seen = new Set();
-
-        localities.forEach(item => {
-            const key = [
-                item.locality?.toLowerCase(),
-                item.state?.toLowerCase() || "",
-                item.country?.toLowerCase()
-            ].join("|");
-
-            if (seen.has(key)) return;
-            seen.add(key);
-
-            const div = document.createElement("div");
-            div.textContent = item.label;
-
-            div.onclick = () => {
-                // Always put only the locality name in the locality field
-                input.value = item.locality;
-
-                // Put state (if any) into the separate state field
-                const stateInput = document.getElementById("state");
-                if (stateInput) {
-                    stateInput.value = item.state || "";   // use || instead of ternary for clarity
-                }
-
-                // Set country dropdown
-                const countrySelect = document.getElementById("country");
-                if (countrySelect) {
-                    for (const option of countrySelect.options) {
-                        if (option.value === item.country) {
-                            option.selected = true;
-                            break;
-                        }
+            // Set country dropdown
+            const countrySelect = document.getElementById("country");
+            if (countrySelect) {
+                for (const option of countrySelect.options) {
+                    if (option.value === item.country) {
+                        option.selected = true;
+                        break;
                     }
                 }
-
-                // Hide suggestions
-                box.innerHTML = "";
-                box.classList.remove("has-items");
-            };
-
-            box.appendChild(div);
-        });
-
-        box.classList.add("has-items");
-    } catch (err) {
-        console.error("Autocomplete error:", err);
+            }
+            hideSuggestions();
+        };
+        frag.appendChild(div);
     }
-});
+    if (seen.size) {
+        box.appendChild(frag);
+        box.classList.add("has-items");
+    }
+}
+
+if (input) {
+    loadAll();  // at page load, so the list is here before the first key
+    input.addEventListener("focus", loadAll);
+    input.addEventListener("input", async () => {
+        const q = input.value.trim().toLowerCase();
+        const myReq = ++reqId;  // only the newest key's suggestions are shown
+        if (q.length < 2) return hideSuggestions();
+        if (!ALL) await loadAll();
+        if (myReq !== reqId) return;
+        if (ALL) return showSuggestions(matching(q));
+        try {  // the list could not be loaded: ask per query as before
+            const res = await fetch(`/autocomplete/localities?q=${encodeURIComponent(q)}`);
+            const localities = await res.json();
+            if (myReq === reqId) showSuggestions(localities);
+        } catch (err) {
+            console.error("Autocomplete error:", err);
+        }
+    });
+}
 
 // Close when clicking outside
 document.addEventListener("click", e => {
