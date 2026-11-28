@@ -33,10 +33,19 @@ WORKERS = {'lin5080': 'queue phase 6 (channels added from the mapping) from the 
            # both lin5080 workers on phase 6 from the top, apart by the claims on mini (user, 2026-11-10)
            'lin5080b': 'queue phase 6, as lin5080 (--refresh-only --phases 6 --first-phases 6)',
            # and one on wsl5090 (user, 2026-10-18), paused while win5090 is used, the first going on (wsl_yield.py)
-           'wsl5090b': 'queue phase 5, then 2: the other half of lin5080\'s (--queue-rows 1/2)'}
+           'wsl5090b': 'queue phase 5, then 2: the other half of lin5080\'s (--queue-rows 1/2)',
+           # three more on wsl5090 and one more on lin5080 (user, 2026-11-28; Shadab's GPU jobs there stopped for
+           # them), apart by the claims on mini; wsl5090c first goes over the subscriptions again (phase 7)
+           'wsl5090c': 'queue phase 7 (subscriptions again, new uploads), then 6 (--refresh-only --phases 7,6 '
+                       '--first-phases 7)',
+           'wsl5090d': 'queue phase 6, as lin5080 (--refresh-only --phases 6 --first-phases 6)',
+           'wsl5090e': 'queue phase 6, as lin5080 (--refresh-only --phases 6 --first-phases 6)',
+           'lin5080c': 'queue phase 6, as lin5080 (--refresh-only --phases 6 --first-phases 6)'}
 REMOTE = 'crowd-routine'       # the repository on each worker, relative to its home
 # a worker that is not REMOTE on the machine of its name: (ssh alias, folder)
-PLACES = {'lin5080b': ('lin5080', 'crowd-routine-2'), 'wsl5090b': ('wsl5090', 'crowd-routine-2')}
+PLACES = {'lin5080b': ('lin5080', 'crowd-routine-2'), 'wsl5090b': ('wsl5090', 'crowd-routine-2'),
+          'wsl5090c': ('wsl5090', 'crowd-routine-3'), 'wsl5090d': ('wsl5090', 'crowd-routine-4'),
+          'wsl5090e': ('wsl5090', 'crowd-routine-5'), 'lin5080c': ('lin5080', 'crowd-routine-3')}
 
 
 def place(host):
