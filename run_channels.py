@@ -468,6 +468,12 @@ def done_before(url, sheet, state):
     return (f'row {rows[same[0]]}' if same[0] in rows else same[0]) if same else None
 
 
+def queue_key(q):
+    """The state key of a refresh queue entry: 'refresh:' + its URL, or its own 'key' for a channel fetched again in
+    a later round (refresh_queue.py --subscriptions-again: phase 7, user 2026-11-28), apart from the round done."""
+    return q.get('key') or 'refresh:' + q['url']
+
+
 def refresh_todo(state, args, any_phase=False, only=None):
     """[(None, state key, url, country, new uploads only)] of the channels done before this machine fetches again:
     every m-th of the refresh queue (--rows k/m), one started here first; any_phase: of every phase, not only
@@ -486,9 +492,10 @@ def refresh_todo(state, args, any_phase=False, only=None):
     except (OSError, ValueError):
         taken = set()
     for i, q in enumerate(queue):
-        if 'refresh:' + q['url'] in taken or theirs(q['url'], others):
+        key = queue_key(q)
+        if key in taken or theirs(q['url'], others):
             continue
-        key, c = 'refresh:' + q['url'], state.get('refresh:' + q['url'], {})
+        c = state.get(key, {})
         if (c.get('status', 'processing') == 'processing' and not c.get('host')
                 and (key in state or share is None or i % share[1] == share[0])
                 and (key in state or any_phase or args.phases is None or q.get('phase') in args.phases)
