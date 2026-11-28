@@ -10,7 +10,9 @@ not in it. Phase 6 (user, 2026-10-13): the channels added to the sheet from the 
 Comments), all their videos not in the mapping, older ones too (user, 2026-11-06; new uploads only before), after
 phases 4 and 5 of an earlier queue, which are kept; last of all come the drives through several towns held back in
 the plans (run_channels.deferred_todo). Channels whose only country is Russia
-are Olena's and left out, as are those whose column E (Processed by) names her (run_channels.OTHERS_BY). Writes
+are Olena's and left out, as are those whose column E (Processed by) names her (run_channels.OTHERS_BY). Phase 7
+(user, 2026-11-28; `--subscriptions-again`, kept by later rebuilds): the subscriptions of phase 1 again, their uploads
+newer than the mapping's newest, under keys of their own (run_channels.queue_key) as phase 1's are done. Writes
 run_channels.REFRESH_QUEUE ([{url, country, name, why, phase, new_only}]) and a readable list beside the
 subscriptions.
 """
@@ -164,7 +166,7 @@ def main():
             add(cid, url, country, f'sheet row {n}: not finished', 3, new_only=False)
     try:  # phases an earlier queue was given by hand (4, 5: highway-titled videos analysed after all), kept
         with open(rc.REFRESH_QUEUE) as f:
-            queue += [q for q in json.load(f) if q.get('phase') in (4, 5)]
+            queue += [q for q in json.load(f) if q.get('phase') in (4, 5, 7)]
     except (OSError, ValueError):
         pass
     for cid, (n, url, status, country) in sheet.items():
@@ -186,5 +188,29 @@ def main():
     print(f'{len(queue)} channels queued, {len(left_out)} left out: see {SUMMARY}')
 
 
+def subscriptions_again(tag):
+    """Adds phase 7 to the queue: each subscription of phase 1 not rejected, for its uploads newer than the mapping's
+    newest, under the key 'refresh:URL#TAG' (run_channels.queue_key), so workers claim and fetch it afresh. Entries
+    with that tag already there are kept as they are."""
+    with open(rc.REFRESH_QUEUE) as f:
+        queue = json.load(f)
+    state = rc.load_state()
+    have = {q.get('key') for q in queue}
+    added = []
+    for q in [q for q in queue if q.get('phase') == 1]:
+        key = f"refresh:{q['url']}#{tag}"
+        if key in have or (state.get('refresh:' + q['url']) or {}).get('status') == 'rejected':
+            continue
+        added.append(dict(q, phase=7, new_only=True, key=key, why=f"subscription again ({tag}): new uploads"))
+    with open(rc.REFRESH_QUEUE + '.tmp', 'w') as f:
+        json.dump(queue + added, f, indent=1)
+    os.replace(rc.REFRESH_QUEUE + '.tmp', rc.REFRESH_QUEUE)
+    print(f'{len(added)} subscriptions queued again as phase 7 ({tag})')
+
+
 if __name__ == '__main__':
-    main()
+    import sys
+    if sys.argv[1:2] == ['--subscriptions-again']:
+        subscriptions_again(sys.argv[2] if len(sys.argv) > 2 else __import__('time').strftime('%Y-%m-%d'))
+    else:
+        main()
