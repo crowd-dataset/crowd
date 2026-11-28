@@ -54,3 +54,19 @@ def test_blocked_counts_only_youtube_refusing():
     assert dv.BLOCKED.search("ERROR: unable to download video data: HTTP Error 403: Forbidden")
     assert not dv.BLOCKED.search("ERROR: [youtube] abc: Video unavailable")  # gone: no reason to pause
     assert not dv.BLOCKED.search("ERROR: [youtube] abc: Private video. Sign in if you've been granted access")
+
+
+def test_unseen_waits_for_a_drive_that_dropped_off(tmp_path):
+    a, b = tmp_path / 'a', tmp_path / 'b'
+    a.mkdir()
+    b.mkdir()
+    for i in range(200):
+        (a / f'v{i}.mp4').write_bytes(b'')
+    gone, now = dv.unseen([str(a), str(b)], {})
+    assert gone == [] and now == {str(a): 200, str(b): 0}
+    for i in range(150):  # most of its videos gone at once: a drive dropping off, not a cleanup
+        (a / f'v{i}.mp4').unlink()
+    gone, _ = dv.unseen([str(a), str(b)], now)
+    assert [d for d, _ in gone] == [str(a)]
+    gone, _ = dv.unseen(['/media/nobody/not-a-drive-here/videos'], {})
+    assert gone[0][1] == 'drive not mounted'
