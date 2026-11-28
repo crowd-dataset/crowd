@@ -48,7 +48,7 @@ app = Flask(__name__)
 snapshot = {}
 
 T = r'^(\d\d):(\d\d) '
-NEXT = re.compile(T + r'(?:row (\d+) )?(?:videos of )?(https?://\S+) \(([^)]*)\): next')
+NEXT = re.compile(T + r'(?:row (\d+) )?(?:(?:new uploads|videos) of )?(https?://\S+) \(([^)]*)\): next')
 ANALYSING = re.compile(T + r'\s*\[(\d+)/(\d+)\] analysing (\S+) ?(.*)')
 BATCH = re.compile(T + r'\s*(\d+) videos added or re-analysed: (\d+) proposed, (\d+) excluded')
 
@@ -877,6 +877,12 @@ def _check_parse_log():
     assert parse_log(long_video, now - 6 * 3600, now)['state'] == 'stalled'
 
 
+def _check_new_uploads():  # a refresh of new uploads names its channel too (wsl5090c, phase 7, 2026-11-28)
+    w = parse_log(['22:28 new uploads of https://www.youtube.com/@4KMAGICWORLD/videos (Italy): next 15 proposals'],
+                  1_000_000.0, 1_000_000.0)
+    assert w['channel'] == 'https://www.youtube.com/@4KMAGICWORLD/videos' and w['country'] == 'Italy', w
+
+
 def _check_helped():  # wsl5090 fetches all through helpers (ps.NO_YOUTUBE): working, not blocked
     lines = ['15:19   [1023/1206] analysing 45P8fxcZOLg x',
              '15:36       fetched through mini (YouTube asks this machine to sign in)']
@@ -914,5 +920,6 @@ if __name__ == '__main__':
     _check_paces()
     _check_cookies()
     _check_helped()
+    _check_new_uploads()
     threading.Thread(target=refresher, daemon=True).start()
     app.run(host=HOST, port=PORT, debug=False)
