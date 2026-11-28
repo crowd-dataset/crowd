@@ -301,7 +301,8 @@ QUEUE_PHASES = [((1,), 'Refresh 1: subscriptions, new uploads'),
                 ((2,), "Refresh 2: the sheet's processed channels, new uploads"),
                 ((3,), "Refresh 3: the sheet's unfinished channels, every video"),
                 ((4, 5), 'Refresh 4-5: highway and country drives, held back and analysed the very last'),
-                ((6,), 'Refresh 6: channels added to the sheet from the mapping, new uploads')]
+                ((6,), 'Refresh 6: channels added to the sheet from the mapping, new uploads'),
+                ((7,), 'Refresh 7: subscriptions again, uploads since the first round')]
 HELD = [('us', 'deferred:us:', 'Held back: US videos of channels elsewhere'),
         ('multi_city', 'deferred:', 'Held back: drives through several localities'),
         ('long', 'deferred:long:', 'Held back: videos over an hour (the very last)')]
@@ -350,7 +351,7 @@ def steps(state, queue):
                 held.setdefault(kind, {})[c.get('url') or k.removeprefix('refresh:')] = n
     queue = [q for q in queue if (q.get('country') or '').strip().lower() != 'russia']
     for phases, title in QUEUE_PHASES:
-        keys, extra = ['refresh:' + q['url'] for q in queue if q.get('phase') in phases], ()
+        keys, extra = [rc.queue_key(q) for q in queue if q.get('phase') in phases], ()
         if phases == (4, 5):  # ... and the highway-titled videos held back since (user, 2026-11-22), their pass
             urls = set(held.get('highway', {})) | {k[len('deferred:highway:'):] for k in state
                                                    if k.startswith('deferred:highway:')}
@@ -390,7 +391,7 @@ def collect():
     batches = list(batches.values())
     todo = json.load(open(rc.SHEET_TODO)) if os.path.exists(rc.SHEET_TODO) else []
     queue = json.load(open(rc.REFRESH_QUEUE)) if os.path.exists(rc.REFRESH_QUEUE) else []
-    left = sum(1 for q in queue if q['url'] not in by_url)  # refresh channels not started
+    left = sum(1 for q in queue if (q['key'] not in state if q.get('key') else q['url'] not in by_url))  # not started
     now = time.time()
     pace = paces(history(dict(t=now, left=left, to_review=sorted(
         k for k, c in state.items() if c.get('status') == 'to review'))), now)
