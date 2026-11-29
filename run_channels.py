@@ -577,9 +577,10 @@ def push_code_on_change(every_s=60):
         if time.time() - synced > 3600 and not on_hotspot():
             log('syncing the worker machines')
             try:
-                subprocess.run([sys.executable, 'sync_workers.py'], timeout=1800)
+                # 60 min: eleven workers since 2026-11-28, their video copies up to sync_workers.COPY_S each
+                subprocess.run([sys.executable, 'sync_workers.py'], timeout=3600)
             except subprocess.TimeoutExpired:
-                log('the worker sync took over 30 min: stopped it, next try in an hour')
+                log('the worker sync took over 60 min: stopped it, next try in an hour')
             synced = time.time()
         time.sleep(every_s)
 
