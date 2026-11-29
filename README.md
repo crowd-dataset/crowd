@@ -1,4 +1,28 @@
-## City Road Observations With Dashcams (CROWD)
+<h1 align="center"><img src="docs/logo.svg" width="48" alt="" align="top">&nbsp;CROWD</h1>
+
+<p align="center">
+  <b>City Road Observations With Dashcams.</b><br>
+  A global dataset of continuous urban dashcam driving from YouTube, cut into segments per city, with YOLO detections
+  of pedestrians and vehicles for cross-cultural research on road users.
+</p>
+
+<p align="center">
+  <a href="https://github.com/crowd-dataset/crowd/actions/workflows/linter.yml"><img alt="Lint" src="https://github.com/crowd-dataset/crowd/actions/workflows/linter.yml/badge.svg"></a>
+  <a href="https://github.com/crowd-dataset/crowd/actions/workflows/dataset-figures.yml"><img alt="Dataset figures" src="https://github.com/crowd-dataset/crowd/actions/workflows/dataset-figures.yml/badge.svg"></a>
+  <a href="LICENSE"><img alt="Code: MIT" src="https://img.shields.io/badge/code-MIT-22c55e"></a>
+  <a href="DATA_LICENSE.md"><img alt="Data: CC BY 4.0" src="https://img.shields.io/badge/data-CC%20BY%204.0-16a34a"></a>
+  <img alt="Python 3.12" src="https://img.shields.io/badge/python-3.12-3776AB?logo=python&logoColor=white">
+  <img alt="YOLO11" src="https://img.shields.io/badge/detector-YOLO11-0f172a">
+  <img alt="Every continent" src="https://img.shields.io/badge/coverage-every%20continent-38bdf8">
+  <a href="https://www.kaggle.com/datasets/anonymousauthor123/pedestrian-in-youtubepyt"><img alt="Dataset on Kaggle" src="https://img.shields.io/badge/dataset-Kaggle-20BEFF?logo=kaggle&logoColor=white"></a>
+  <a href="DATASHEET.md"><img alt="Datasheet" src="https://img.shields.io/badge/datasheet-read-94a3b8"></a>
+  <a href="https://arxiv.org/abs/2604.01044"><img alt="arXiv 2604.01044" src="https://img.shields.io/badge/arXiv-2604.01044-b31b1b?logo=arxiv&logoColor=white"></a>
+  <a href="#citation-and-usage-of-code"><img alt="Cite" src="https://img.shields.io/badge/cite-arXiv%202026-b91c1c"></a>
+  <a href="https://github.com/crowd-dataset/crowd/stargazers"><img alt="GitHub stars" src="https://img.shields.io/github/stars/crowd-dataset/crowd?style=flat&logo=github"></a>
+  <a href="https://github.com/sponsors/bazilinskyy"><img alt="Sponsor on GitHub" src="https://img.shields.io/badge/sponsor-GitHub-ea4aaa?logo=githubsponsors&logoColor=white"></a>
+  <a href="https://ko-fi.com/bazilinskyy"><img alt="Support on Ko-fi" src="https://img.shields.io/badge/support-Ko--fi-ff5e5b?logo=kofi&logoColor=white"></a>
+</p>
+
 This repository contains code that extracts YouTube videos based on a `mapping.csv` file and performs object detection using YOLOv11. The primary objective of this work is to evaluate pedestrian behaviour in a cross-country or cross-cultural context using freely available YouTube videos.
 
 This study presents a comprehensive cross-cultural evaluation of pedestrian behaviour during road crossings, examining variations between developed and developing states worldwide. As urban landscapes evolve and autonomous vehicles (AVs) become integral to future transportation, understanding pedestrian behaviour becomes paramount for ensuring safe interactions between humans and AVs. Through an extensive review of global pedestrian studies, we analyse key factors influencing crossing behaviour, such as cultural norms, socioeconomic factors, infrastructure development, and regulatory frameworks. Our findings reveal distinct patterns in pedestrian conduct across different regions. Developed states generally exhibit more structured and rule-oriented crossing behaviours, influenced by established traffic regulations and advanced infrastructure. In contrast, developing states often witness a higher degree of informal and adaptive behaviour due to limited infrastructure and diverse cultural influences. These insights underscore the necessity for AVs to adapt to diverse pedestrian behaviour on a global scale, emphasising the importance of incorporating cultural nuances into AV programming and decision-making algorithms. As the integration of AVs into urban environments accelerates, this research contributes valuable insights for enhancing the safety and efficiency of autonomous transportation systems. By recognising and accommodating diverse pedestrian behaviours, AVs can navigate complex and dynamic urban settings, ensuring a harmonious coexistence with human road users across the globe.
