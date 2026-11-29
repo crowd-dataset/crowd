@@ -1,4 +1,4 @@
-<h1 align="center"><img src="docs/logo.svg" width="48" alt="" align="top">&nbsp;CROWD</h1>
+<h1 align="center"><img src="docs/logo.png" width="300" alt="CROWD"></h1>
 
 <p align="center">
   <b>City Road Observations With Dashcams.</b><br>
