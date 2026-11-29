@@ -316,6 +316,14 @@ def plate_locality(sig_path, df, home=None, country='Germany'):
     return (found[0], f'{code} number plates ({n})') if found else None
 
 
+# a location naming an administrative area, with the name it carries: "Metropolitan city of Catania", "Provincia di
+# Lecce", "Orange County", "Kyiv Oblast"
+_AREA_WORDS = (r"metropolitan (?:city|area|region)|città metropolitana|provincia|province|regional unit|county"
+               r"|district|department|prefecture|governorate|oblast|voivodeship")
+AREA_NAME = re.compile(rf"(?i:(?:{_AREA_WORDS}) (?:of|di|de|del|della|du) )(.+)|(.+?)(?i: (?:{_AREA_WORDS}))")
+AREA_KM = 80  # the town an area is named after lies this close to the area's middle
+
+
 def youtube_location(meta, df, home=None):
     """(locality, phrase) of the location an uploader set on YouTube, shown above the comments ("Росток" at 54.09,
     12.10 for SLSCl_BDz4o; user, 2026-11-09: "makes it possible to link it to that locality"): the town at its point
@@ -326,13 +334,35 @@ def youtube_location(meta, df, home=None):
     # with a location 80% name the reviewer's locality, and most of the wrong ones a country)
     if name and _name_key((english(name) or name).strip(' .')) in _region_and_country_keys():
         return None
-    if point and (h := _osm_reverse(round(point[0], 4), round(point[1], 4))):
-        countries = {common.get_iso2_country_code(common.correct_country(c)): c
-                     for c in df['country'].dropna().unique()}
-        countries.pop(None, None)
-        if (loc := _hit_locality(h, df, countries, (point[0], point[1]))):
-            found = (loc, name or loc[0])
-    found = found or (place_locality([name], df, home) if name else None)
+    # a province, county or district: its point is the area's middle, a village there ("Metropolitan city of
+    # Catania" on the slopes of Etna was Ragalna, fQzXFBTvAEg; user, 2026-11-29): the town it is named after, near
+    # that point, else none
+    # (the mapping's town of that name first, as written or in English: "Faro District" has a Faro of its own, which
+    # OpenStreetMap's lookup takes for the district; "Delvinë District" is "Delvin District" in English)
+    if name and (area := AREA_NAME.fullmatch((english(name) or name).strip(' .'))):
+        cores = [g for m in (area, AREA_NAME.fullmatch(name.strip(' .'))) if m for g in m.groups() if g]
+        lat = np.radians(pd.to_numeric(df['lat'], errors='coerce'))
+        lon = np.radians(pd.to_numeric(df['lon'], errors='coerce'))
+        km = None if not point else 6371 * 2 * np.arcsin(np.sqrt(
+            np.sin((lat - np.radians(point[0])) / 2) ** 2 + np.cos(lat) * np.cos(np.radians(point[0]))
+            * np.sin((lon - np.radians(point[1])) / 2) ** 2))
+        near = df if km is None else df[km <= AREA_KM]
+        keys = {_name_key(c) for c in cores}
+        own = near[[bool(keys & {_name_key(x) for x in [r] + (a[1:-1].split(',') if isinstance(a, str) else [])})
+                    for r, a in zip(near['locality'], near['locality_aka'])]]
+        if len(own):
+            r = own.loc[km[own.index].idxmin()] if km is not None else own.iloc[0]
+            found = ([r['locality'], r['state'] if isinstance(r['state'], str) else None, r['country']], name)
+        else:
+            found = (town := place_locality(cores[:1], near, None if point else home)) and (town[0], name)
+    else:
+        if point and (h := _osm_reverse(round(point[0], 4), round(point[1], 4))):
+            countries = {common.get_iso2_country_code(common.correct_country(c)): c
+                         for c in df['country'].dropna().unique()}
+            countries.pop(None, None)
+            if (loc := _hit_locality(h, df, countries, (point[0], point[1]))):
+                found = (loc, name or loc[0])
+        found = found or (place_locality([name], df, home) if name else None)
     named = title_countries(meta.get('title') or '')
     return found if found and (not named or found[0][2] in named) else None
 
@@ -7532,6 +7562,9 @@ MINOR_PLACE = 0.1  # see place_localities
 MAJOR_PLACE = 0.65  # OpenStreetMap importance of a city known by its name alone: Atlanta 0.75, Brooklyn 0.74
 
 
+CITY_AFTER = re.compile(r'(?i)\s+city(?=\s*(?:,|$))')  # "Marivan City": the word after a town's name
+
+
 def place_localities(phrases, df, home=None):
     """([locality, state, country], phrase) for each phrase OpenStreetMap finds in df's countries (and near
     home when known): the mapping locality of the town it lies in ("Al Khan Beach" is in Sharjah), else of its
@@ -7596,6 +7629,16 @@ def place_localities(phrases, df, home=None):
         phrases = list(written)
     # looked for nearest home, and with a state named anywhere in the country, not only within reach of home
     hits = [(p, _osm_place(p, codes, (home[3], home[4]) if home else None, 5000 if named else None)) for p in phrases]
+    # ... and without "City" after the name when the name with it is nothing: "Iran,Kurdistan, Marivan City" was
+    # Sanandaj from its description (F6f8ahI8AEw; user, 2026-11-29); "Kansas City" is found as written. Not the end
+    # of a longer locality's name: "New York City" comes as "York City" (an ordinary "New" left out), not York, PA.
+    # Of 35 reviewed titles this then changes, 31 were approved in the town it gives; the others name it too (the
+    # drive's other end, Shinjuku for Tokyo)
+    names = _all_mapping_names()
+    hits = [(p, h or ((q := CITY_AFTER.sub('', p)) != p or None)
+             and not any(n.endswith(' ' + q.split(',')[0].strip().lower()) for n in names)
+             and _osm_place(q, codes, (home[3], home[4]) if home else None, 5000 if named else None) or None)
+            for p, h in hits]
     # ... and as written when the name with its state is nothing to OpenStreetMap: "Elmhurst Queens, New York" is
     # not found, "Elmhurst Queens" is New York City (usable keeps such a hit to the state named; NrJkGqKNQfU, user,
     # 2026-10-28: "York" of "New York" had made two states named, so the names were looked up as written)
@@ -8352,15 +8395,19 @@ def _without_longer(text, name, states):
     return text
 
 
-def drive_ends(title, df, home=None):
+def drive_ends(title, df, home=None, new_ok=False):
     """(OpenStreetMap hit, locality) of where a drive "from A to B" starts and of where it ends (either may be
-    None when not found), or None when the title names no such drive."""
+    None when not found), or None when the title names no such drive. new_ok: an end OpenStreetMap names in another
+    script only may be a new locality (_written_new)."""
     title = english_states(title)
     m = next((m for r in FROM_TO if (m := r.search(title or ''))), None)
     if not m:
         return None
     if home and any(c != home[2] for c in title_countries(title) + [c for c in [pair_country(title)] if c]):
         home = None  # the title names another country ("Ponce a Juana Diaz,Puerto Rico"): it is there, however far
+    # ... or a big city abroad that title_reach looks in ("From Greenford to Harrow - Greater London" from Barcelona)
+    elif home and any(c != home[2] for c in big_city_countries(title) if c in set(df['country'])):
+        home = None
     countries = {common.get_iso2_country_code(common.correct_country(c)): c for c in df['country'].dropna().unique()}
     countries.pop(None, None)
     codes = tuple(sorted(countries))
@@ -8604,7 +8651,24 @@ def drive_ends(title, df, home=None):
     # ... and a mapping locality of the name the title writes, near the place found, is it (hykezh8ls8k: "to Brooklin
     # Ontario" is the mapping's Brooklin, which OpenStreetMap files under Whitby; user, 2026-10-23)
     start, end = (_written_locality(x, hit, df) or loc for x, hit, loc in ((first, a, start), (last, b, end)))
+    # ... and in a title listing the villages passed, one OpenStreetMap names in another script only (Κρυοπηγή: no
+    # name in the hit) is new, as the title writes it, in a country the mapping writes no states for ("Kriopigi -
+    # Polihrono - Hanioti - Pefkohori" in Halkidiki, kY0vVuN0Jmk; user, 2026-11-29). Not in any drive "from A to
+    # B": of 12 reviewed such ends all were parts of a city or sights (Zvezdara, Kalenic in Belgrade; Possidi Beach)
+    if new_ok:
+        start, end = (loc or _written_new(x, hit, df, countries)
+                      for x, hit, loc in ((first, a, start), (last, b, end)))
     return (a, start), (b, end)
+
+
+def _written_new(name, hit, df, countries):
+    """[name, None, country] for an OpenStreetMap hit with no Latin name and a point in a mapped country whose
+    localities mostly have no states (Greece names two, for namesakes), else None."""
+    if not hit or hit[0] or hit[4] is None or not (country := countries.get(hit[2])) \
+            or df.loc[df['country'] == country, 'state'].notna().mean() > 0.5 \
+            or not re.fullmatch(r"[^\W\d_][\w' .-]*", name):
+        return None
+    return [name.strip(), None, country]
 
 
 def _written_locality(phrase, hit, df, km=15):
@@ -8906,6 +8970,9 @@ BRACKET_PAIR = re.compile(rf"\(\s*({_DESC_PLACE})\s+(?:to|→|->)\s+({_DESC_PLAC
 SERIES_PAIR = re.compile(rf"^[^|–—]*?\(\s*\d+\s*\.?\s*\)\s*[-–—]\s*({_LIST_PLACE})\s+[-–—]\s+({_LIST_PLACE})\s*$")
 
 
+TITLE_PARTS = re.compile(r'\s+[-–—|]\s+|,\s+|\s*\|\s*')  # a title's parts: between dashes, bars and commas
+
+
 def drive_title(title, description):
     """What names a drive "from A to B": the title, else the first of the description's first DRIVE_LINES lines that
     does ("Location: Minokamo to Yaotsu,Gifu,Japan" under "Drive in Japan | Rain Sounds Therapy", qBRUPhoFeTQ;
@@ -8926,6 +8993,13 @@ def drive_title(title, description):
     if (en := english(title)) and (m := next((m for r in FROM_TO if (m := r.search(english_states(en)))), None)) \
             and all((_name_key(m.group(i)).split() or [''])[0][:4] in _name_key(title) for i in (1, 2)):
         return en
+    # ... or of a part of it, when English words elsewhere make the whole read as English: "UDHETIM NE VOSKOPOJEN
+    # TURISTIKE - DRIVING REAL-TIME, Udhetimi ne kohe reale nga Korca ne Voskopoje" (2XkHEC9zqPI; user, 2026-11-29)
+    for part in [] if en else [x for x in TITLE_PARTS.split(title) if len(x.split()) >= 3]:
+        en_part = english(part)
+        m = next((m for r in FROM_TO if (m := r.search(english_states(en_part)))), None) if en_part else None
+        if m and all((_name_key(m.group(i)).split() or [''])[0][:4] in _name_key(part) for i in (1, 2)):
+            return en_part
     # ... or in brackets after a drive word: "Driving in Switzerland (Tiefencastel to Bivio) 4K" (9L0jYB-s5sw; user,
     # 2026-11-12), "German Alps Road Trip (Eibsee to Munich)"; not a dash ("(Aruarian Dance - Nujabes)": a song)
     if (m := BRACKET_PAIR.search(title)) and DRIVE_TITLE.search(title) \
@@ -9102,7 +9176,7 @@ def route_localities(title, df, home=None, max_km=None, map_path=None, via_names
     lists (place_list), whose first and last stand in for A and B when those are not found; stop_names: places the
     route only passes (title_via). link_points: [(lat, lon)] of the stops of the Google Maps route the description
     links (maps_points): its first and last are A and B where those are not found or far from them."""
-    ends = drive_ends(title, df, home)
+    ends = drive_ends(title, df, home, new_ok=bool(via_names))
     if not ends and not map_path and not link_points:
         return [], None
     m_ends = next((m for r in FROM_TO if (m := r.search(english_states(title or '')))), None)
@@ -9324,7 +9398,31 @@ def title_reach(df, in_reach, title):
     # ... also in the title's English: "Kipar, voznja, zapadna obala, kroz grad Pafos" is in Cyprus ("Kipar"), so its
     # Pafos was not looked for in a channel from Serbia (6IGew8lGeTo; user, 2026-11-28)
     named = title_countries(title) or title_countries(english(title) or '')
+    # ... and the country of a city of BIG_CITY_ANYWHERE+ people it names: "From Greenford to Harrow - Greater London"
+    # from a channel in Barcelona (L6_uEbtQwsU; user, 2026-11-29), when it names no locality in reach ("Kingston,
+    # Pennsylvania" is not in Jamaica, "Brisbane ... Hamilton" not in Canada): of 95 reviewed titles naming no country
+    # and such a city abroad, 82 were approved in its country
+    if not named:
+        known = {_name_key(x) for x in df.loc[in_reach, 'locality'].dropna() if len(x) > 3 and not ordinary(x)}
+        words = re.findall(r"[^\W\d_][\w'’.-]*", title or '')
+        if not any(_name_key(' '.join(words[i:i + n])) in known for n in (1, 2, 3) for i in range(len(words))):
+            named = big_city_countries(title)
     return in_reach | df['country'].isin(named + [c for c in [pair_country(title)] if c])
+
+
+@lru_cache(maxsize=2)
+def _big_cities(_mtime_ns):
+    """[(name, country)] of the mapping's localities of BIG_CITY_ANYWHERE+ people, no ordinary word ("Nice")."""
+    df = add_video.load_csv(add_video.FILE_PATH)
+    pop = pd.to_numeric(df['population_locality'], errors='coerce').fillna(0)
+    return [(r.locality, r.country) for r in df[pop >= BIG_CITY_ANYWHERE].itertuples()
+            if isinstance(r.locality, str) and len(r.locality) > 3 and not ordinary(r.locality)]
+
+
+def big_city_countries(title):
+    """The countries of the BIG_CITY_ANYWHERE cities a title names, as written (a capital first)."""
+    return sorted({c for name, c in _big_cities(add_video._mtime_ns(add_video.FILE_PATH))
+                   if re.search(rf'(?<!\w){re.escape(name)}(?!\w)', title or '')})
 
 
 PAIR_KM = 150  # see pair_country
@@ -10803,6 +10901,12 @@ def not_latin(name):
                                          and 'LATIN' not in unicodedata.name(c, '') for c in name)
 
 
+def told_countries(title):
+    """The countries a title names, but as part of a longer name ("Jersey City", "Mt. Lebanon", "Jamaica Queens")."""
+    return [c for c in title_countries(title) if not re.search(
+        rf"\b(?:Mt\.?|Mount|New|East|West|North|South)\s+{re.escape(c)}\b|\b{re.escape(c)}\s+[A-Z]", title or '')]
+
+
 def locate_now(p, df, home, sig_path=None, meta=None, boilerplate=frozenset()):
     """The locality of a just-proposed video from its title: split along its route for a drive between towns, else the
     one town its title names, else its chapters (split at them when they name several), else its description
@@ -10892,7 +10996,10 @@ def locate_now(p, df, home, sig_path=None, meta=None, boilerplate=frozenset()):
             p['entries'] = split_by_stretches(e['segments'], stretches)
             p['note'] = (f"{p['note']}; localities from the chapters: "
                          + ', '.join(_stretch_label(a, loc) for a, _, loc in stretches)).lstrip('; ')
-        elif found := description_locality(meta.get('description'), df, boilerplate):
+        # (in a country the title names, when it names one: "NORD OF ALBANIA, VERMOSH, TAMARE, LEPUSHE" was Rome
+        # from its description's playlist links, zLxYk_HNFMs; user, 2026-11-29)
+        elif (found := description_locality(meta.get('description'), df, boilerplate)) \
+                and (not told_countries(meta.get('title')) or found[2] in title_countries(meta.get('title') or '')):
             # far from the channel's home, the place of that name near home is meant (x_M1WdCQ__8: "Hollywood" in a
             # Los Angeles channel's description is no Hollywood, FL)
             # ... a place in the home country, and only when the description does not name the far one's country:
@@ -11633,76 +11740,81 @@ def process_channel(url, country, out_dir, pause_s=15, limit=None, download=True
                 e['locality'], e['guessed'] = found, True
 
     # a drive through several localities often names them as chapters: split its segments at those chapters
-    for p in new:
-        # (a video its town signs split, as it was before: its chapters say better where it goes, when they name
-        # towns; user, 2026-11-13: JszmgYHlqug's "chapters show localities", its signs gave Interlaken)
-        signs_from = p.pop('signs_from', None)
-        if signs_from and any(g.get('decision') or g.get('applied') for e in p['entries'] for g in e['segments']):
-            signs_from = None
-        if (len(p.get('entries', [])) != 1 and not signs_from) or p['video'] not in metas:
-            continue
-        signed = p['entries']
-        if signs_from:
-            p['entries'] = signs_from
-        # a title naming a city puts the video there: its chapters split it only where they name another mapping
-        # locality outright ("Kobe City Skyline"), not by sights and junctions looked up near home (zvCKHw9rKPg:
-        # "Osaka Bay Sunset Drive" became Tokyo from "Awaza Junction"; JCsEdFxRjtE: Kyoto became Zushi and Nara)
-        titled = p['entries'][0].get('locality')
-        # chapters before the first that names a place are in the title's (5Du7Q0t-8Ns: Los Angeles until "Malibu"
-        # at 16:09; user, 2026-10-13), and those of a drive "from A to B" in A, its chapters naming the towns on
-        # the way however far (PvQnDdF145Q: San Francisco to Los Angeles, 11 h by Santa Cruz and Morro Bay)
-        # (the drive's part of a title has lost the country the title names: JszmgYHlqug's "LUCERNE to LUNGERN
-        # Switzerland" from a Kosovo channel was looked up near Peja, as Duino and Lesachtal; user, 2026-11-14)
-        far = home and any(c != home[2] for c in title_countries(p['title']))
-        ends = drive_ends(p.get('drive_title') or p['title'], df[title_reach(df, in_reach, p['title'])],
-                          None if far else home)
-        start = ends[0][1] if ends else None
-        reach, at = in_reach, None if ends else _locality_anchor(titled, df)
-        if ends and start and start[1]:  # in the states of its ends: no Venice, FL on a drive along the coast of LA
-            reach = in_reach & df['state'].isin({start[1]} | ({ends[1][1][1]} if ends[1][1] else set()))
-        near_town = (lambda name: town_near(name, home, df)) if home and not titled else None
-        # a drive between towns: a chapter naming one of its ends is that end, also new to the mapping, as the
-        # reviewer counts it (Beverly Hills is Los Angeles); its numbered roads and counties are the open road between
-        # them (ODe2OYlGuP4: Kerrville, "TX 16", "Bandera County", "Medina, Texas"; user, 2026-10-24). No other town
-        # is looked up near them: on 122 reviewed drives that split metro drives into suburbs (qTnWQk7osjQ)
-        named_ends = [merged_locality(x[1]) or x[1] for x in ends if x and x[1]] if ends else []
-        if named_ends:
-            near_town = partial(_route_end, ends=named_ends)
-            reach = reach | df['country'].isin({x[2] for x in named_ends})
-        # with neither, near the channel's home when the title names it: "Holbrook" (a street) in a Detroit
-        # channel's "St Aubin Street: Full Length Through Detroit and Hamtramck" is no Holbrook, AZ (xmR6A9wPlpw;
-        # user, 2026-11-04); not otherwise, as a travelling channel is far from home (AbaoAmbience's Tokyo for a
-        # drive in Naha)
-        if not at and not ends and home and home[0] and re.search(rf'\b{re.escape(home[0])}\b', p['title']):
-            at = (None, None, None, home[3], home[4])
-        # where drives are split at their town signs, a chapter naming a town near the video's town (or its start)
-        # is that town, as its sign would be (JszmgYHlqug, Lucerne: Hergiswil, Stans, Sarnen, Sachseln, Lungern;
-        # user, 2026-11-13: "chapters show localities")
-        base = named_ends[0] if named_ends else titled
-        # (a town not in the mapping yet where OpenStreetMap has it: Bs8KDqeeSEE's "DRIVE TO SION", its chapters Visp,
-        # Raron, Leuk, Sion, Vétroz, Ardon; user, 2026-11-14)
-        if base and base[2] in TOWN_SIGN_COUNTRIES and (a0 := _locality_anchor(base, df) or (
-                (h := _osm_place(base[0], (_iso2(base[2]),))) and h[4] is not None and (*base[:3], h[4], h[5]))) \
-                and a0[3] is not None:
-            near_town = partial(_end_or_town, ends=named_ends, around=(*base[:3], a0[3], a0[4]), df=df)
-        stretches = chapter_localities(video_chapters(metas[p['video']]), df[reach], near_town,
-                                       near=at[3:5] if at else None, first=start or titled, open_road=bool(ends))
-        if signs_from and len(stretches) < 2:
-            p['entries'] = signed  # no towns in the chapters: the signs' split stays
-            continue
-        if signs_from:
-            p['note'] = re.sub(r'; localities from the town signs \(check them\): [^;]*', '', p['note'] or '')
-        if not stretches:
-            continue
-        e = p['entries'][0]
-        if len(stretches) == 1:
-            if not e.get('locality'):
-                e['locality'], e['guessed'] = stretches[0][2], True
-                p['note'] = f"{p['note']}; locality {stretches[0][2][0]} from the chapters".lstrip('; ')
-            continue
-        p['entries'] = [{**x, 'chapters': True} for x in split_by_stretches(e['segments'], stretches)]
-        p['note'] = (f"{p['note']}; localities from the chapters: "
-                     + ', '.join(_stretch_label(a, loc) for a, _, loc in stretches)).lstrip('; ')
+    def split_chapters(videos):
+        for p in videos:
+            # (a video its town signs split, as it was before: its chapters say better where it goes, when they name
+            # towns; user, 2026-11-13: JszmgYHlqug's "chapters show localities", its signs gave Interlaken)
+            signs_from = p.pop('signs_from', None)
+            if signs_from and any(g.get('decision') or g.get('applied') for e in p['entries'] for g in e['segments']):
+                signs_from = None
+            if (len(p.get('entries', [])) != 1 and not signs_from) or p['video'] not in metas:
+                continue
+            signed = p['entries']
+            if signs_from:
+                p['entries'] = signs_from
+            # a title naming a city puts the video there: its chapters split it only where they name another mapping
+            # locality outright ("Kobe City Skyline"), not by sights and junctions looked up near home (zvCKHw9rKPg:
+            # "Osaka Bay Sunset Drive" became Tokyo from "Awaza Junction"; JCsEdFxRjtE: Kyoto became Zushi and Nara)
+            titled = p['entries'][0].get('locality')
+            # chapters before the first that names a place are in the title's (5Du7Q0t-8Ns: Los Angeles until "Malibu"
+            # at 16:09; user, 2026-10-13), and those of a drive "from A to B" in A, its chapters naming the towns on
+            # the way however far (PvQnDdF145Q: San Francisco to Los Angeles, 11 h by Santa Cruz and Morro Bay)
+            # (the drive's part of a title has lost the country the title names: JszmgYHlqug's "LUCERNE to LUNGERN
+            # Switzerland" from a Kosovo channel was looked up near Peja, as Duino and Lesachtal; user, 2026-11-14)
+            far = home and any(c != home[2] for c in title_countries(p['title']))
+            ends = drive_ends(p.get('drive_title') or p['title'], df[title_reach(df, in_reach, p['title'])],
+                              None if far else home)
+            start = ends[0][1] if ends else None
+            reach, at = in_reach, None if ends else _locality_anchor(titled, df)
+            # in the states of its ends: no Venice, FL on a drive along the coast of LA
+            if ends and start and start[1]:
+                reach = in_reach & df['state'].isin({start[1]} | ({ends[1][1][1]} if ends[1][1] else set()))
+            near_town = (lambda name: town_near(name, home, df)) if home and not titled else None
+            # a drive between towns: a chapter naming one of its ends is that end, also new to the mapping, as the
+            # reviewer counts it (Beverly Hills is Los Angeles); its numbered roads and counties are the open road
+            # between them (ODe2OYlGuP4: Kerrville, "TX 16", "Bandera County", "Medina, Texas"; user, 2026-10-24). No
+            # other town is looked up near them: on 122 reviewed drives that split metro drives into suburbs
+            # (qTnWQk7osjQ)
+            named_ends = [merged_locality(x[1]) or x[1] for x in ends if x and x[1]] if ends else []
+            if named_ends:
+                near_town = partial(_route_end, ends=named_ends)
+                reach = reach | df['country'].isin({x[2] for x in named_ends})
+            # with neither, near the channel's home when the title names it: "Holbrook" (a street) in a Detroit
+            # channel's "St Aubin Street: Full Length Through Detroit and Hamtramck" is no Holbrook, AZ (xmR6A9wPlpw;
+            # user, 2026-11-04); not otherwise, as a travelling channel is far from home (AbaoAmbience's Tokyo for a
+            # drive in Naha)
+            if not at and not ends and home and home[0] and re.search(rf'\b{re.escape(home[0])}\b', p['title']):
+                at = (None, None, None, home[3], home[4])
+            # where drives are split at their town signs, a chapter naming a town near the video's town (or its start)
+            # is that town, as its sign would be (JszmgYHlqug, Lucerne: Hergiswil, Stans, Sarnen, Sachseln, Lungern;
+            # user, 2026-11-13: "chapters show localities")
+            base = named_ends[0] if named_ends else titled
+            # (a town not in the mapping yet where OpenStreetMap has it: Bs8KDqeeSEE's "DRIVE TO SION", its chapters
+            # Visp, Raron, Leuk, Sion, Vétroz, Ardon; user, 2026-11-14)
+            if base and base[2] in TOWN_SIGN_COUNTRIES and (a0 := _locality_anchor(base, df) or (
+                    (h := _osm_place(base[0], (_iso2(base[2]),))) and h[4] is not None and (*base[:3], h[4], h[5]))) \
+                    and a0[3] is not None:
+                near_town = partial(_end_or_town, ends=named_ends, around=(*base[:3], a0[3], a0[4]), df=df)
+            stretches = chapter_localities(video_chapters(metas[p['video']]), df[reach], near_town,
+                                           near=at[3:5] if at else None, first=start or titled, open_road=bool(ends))
+            if signs_from and len(stretches) < 2:
+                p['entries'] = signed  # no towns in the chapters: the signs' split stays
+                continue
+            if signs_from:
+                p['note'] = re.sub(r'; localities from the town signs \(check them\): [^;]*', '', p['note'] or '')
+            if not stretches:
+                continue
+            e = p['entries'][0]
+            if len(stretches) == 1:
+                if not e.get('locality'):
+                    e['locality'], e['guessed'] = stretches[0][2], True
+                    p['note'] = f"{p['note']}; locality {stretches[0][2][0]} from the chapters".lstrip('; ')
+                continue
+            p['entries'] = [{**x, 'chapters': True} for x in split_by_stretches(e['segments'], stretches)]
+            p['note'] = (f"{p['note']}; localities from the chapters: "
+                         + ', '.join(_stretch_label(a, loc) for a, _, loc in stretches)).lstrip('; ')
+    split_chapters(new)
+    unlocated = {p['video'] for p in new if len(p.get('entries') or []) == 1 and not p['entries'][0].get('locality')}
     # a named place ("Sun Rise at Al Khan Beach") is in some town: look it up on OpenStreetMap
     for p in new:
         for e in p.get('entries', []):
@@ -11773,9 +11885,7 @@ def process_channel(url, country, out_dir, pause_s=15, limit=None, download=True
             # Middle Rhine (pjLHZFohk50; user, 2026-11-13). Of 2,079 reviewed videos whose title names a country,
             # 18 were approved elsewhere, most by a country's name in a longer one ("Jersey City", "Mt. Lebanon",
             # "Jamaica Queens"), which does not count here
-            told = [c for c in title_countries(p['title']) if not re.search(
-                rf"\b(?:Mt\.?|Mount|New|East|West|North|South)\s+{re.escape(c)}\b|\b{re.escape(c)}\s+[A-Z]",
-                p['title'] or '')]
+            told = told_countries(p['title'])
             told_reach = df['country'].isin(told) if told else in_reach
             found = found or (named and place_locality(named[:3], df[told_reach], home))
             # ... the place YouTube shows above the comments, as the uploader set it, before the description's
@@ -11825,6 +11935,10 @@ def process_channel(url, country, out_dir, pause_s=15, limit=None, download=True
                 e['locality'], e['guessed'] = list(usual), True
                 p['note'] = (f"{p['note']}; locality {usual[0]}: where nearly all this channel's videos in the "
                              'mapping are (nothing in the title or description names a place: check)').lstrip('; ')
+    # ... and again for a video only that step located: its chapters' villages are looked up around the town its
+    # description names ("Glarus Süd" for iAQelX1hQYU's chapters Matt, Elm, Matt, Schwanden; user, 2026-11-29)
+    split_chapters([p for p in new if p['video'] in unlocated and len(p.get('entries') or []) == 1
+                    and p['entries'][0].get('locality')])
     # a drive "from A to B" without chapters passes through A, B and the towns between: split it along its route
     for p in new:
         sig_path = os.path.join(out_dir, f"{p['video']}_signals.npz")
