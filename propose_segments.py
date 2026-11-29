@@ -833,6 +833,21 @@ def video_roll(sig):
 BOB_WALK, BOB_WALK_RUN = 0.75, 4
 
 
+# ... and a video with BOB_SHARE_WALK of its bob_track readings at BOB_WALK or more (not in a row) and their middle
+# BOB_MIDDLE_WALK or more is a walk (GRPz-zPS5ys: 29% and 0.58, a walk through Qudsaya; user, 2026-11-29). Of 41
+# such reviewed videos the reviewer rejected 755 min and approved 57 (8 videos), the user's trade
+BOB_SHARE_WALK, BOB_MIDDLE_WALK, BOB_SHARE_MIN = 0.25, 0.55, 6
+
+
+def bob_walk_share(sig):
+    """(share of bob_track readings at BOB_WALK or more, their median) when a walk (see BOB_SHARE_WALK), else None."""
+    bt = np.asarray(sig.get('bob_track', np.zeros((0, 2)))).reshape(-1, 2)
+    if len(bt) < BOB_SHARE_MIN:
+        return None
+    share, middle = float((bt[:, 1] >= BOB_WALK).mean()), float(np.median(bt[:, 1]))
+    return (share, middle) if share >= BOB_SHARE_WALK and middle >= BOB_MIDDLE_WALK else None
+
+
 def bob_walks(sig):
     """[(start s, end s)] of BOB_WALK_RUN or more bob_track readings in a row at BOB_WALK or more."""
     bt = np.asarray(sig.get('bob_track', np.zeros((0, 2)))).reshape(-1, 2)
@@ -917,6 +932,25 @@ def aerial_runs(sig):
         out.append(run)
     half = AERIAL_EVERY_S / 2
     return [(max(0.0, r[0] - half), r[-1] + half) for r in out]
+
+
+def drone_shots(sig, run, cut):
+    """run (start s, end s) of aerial_runs widened over the shots no reading saw, to the cut (cut: a bool per frame;
+    or a strong skip) nearest the next reading that is no drone footage, and the one before: "drone footage 0-50s" of
+    LUzR4Z-eCOw ran on to the cut at 0:53.8 between its readings at 0:45 (aerial) and 0:55 (the drive; user,
+    2026-11-29). Of 98 drone stretches of reviewed videos this widens, 18 s more rejected footage is cut and 5.6 s
+    approved (a second or two at the cut of 7 videos), the user's trade."""
+    a, b = run
+    t = np.asarray(sig.get('aerial', np.zeros((0, 2)))).reshape(-1, 2)[:, 0]
+    # (an edit cut's strong jump too: 0:53.8 matched the frames before it too little to count as a hard cut)
+    ev = np.asarray(sig.get('skips', np.zeros((0, 3)))).reshape(-1, 3)
+    cuts = np.sort(np.concatenate([np.flatnonzero(cut) / FPS,
+                                   ev[(ev[:, 2] >= SKIP_RATIO) & (ev[:, 1] >= SKIP_SCORE), 0]]))
+    if (after := t[t > b]).size and (c := cuts[(cuts > b) & (cuts <= after[0])]).size:
+        b = float(c[-1])
+    if (before := t[t < a]).size and (c := cuts[(cuts >= before[-1]) & (cuts < a)]).size:
+        a = float(c[0])
+    return a, b
 
 
 def aerial_shots(sig, cut):
@@ -1265,6 +1299,12 @@ def _longest_run(mask):
     return best
 
 
+# an inset's sides are this share of the frame or more: A3v6lgiYHlU's driver in the top left corner is 13% of the
+# width (user, 2026-11-29: "don't add videos with pip driver view camera"); of reviewed videos the smaller sides
+# leave out 5 more rejected ones and 8 approved (162 min; maps in a corner among them), the user's trade
+INSET_MIN = 0.12
+
+
 def inset_rectangle(frames):
     """(x0, y0, x1, y1) in a 320x180 frame of a picture-in-picture inset (another camera shown in a corner),
     else None. Over frames spread through a video, scenery edges average away; an inset's inner borders stay
@@ -1278,10 +1318,10 @@ def inset_rectangle(frames):
     vertical = [(x, *_longest_run(gx[:, x] > 20)) for x in range(int(.05 * w), int(.95 * w))]
     horizontal = [(y, *_longest_run(gy[y, :] > 20)) for y in range(int(.05 * h), int(.95 * h))]
     for x, lv, y0, y1 in vertical:
-        if not .2 * h <= lv <= .7 * h:
+        if not INSET_MIN * h <= lv <= .7 * h:
             continue
         for y, lh, x0, x1 in horizontal:
-            if not .2 * w <= lh <= .7 * w:
+            if not INSET_MIN * w <= lh <= .7 * w:
                 continue
             top, bottom = abs(y - y1) <= 6 and y0 <= .2 * h, abs(y - y0) <= 6 and y1 >= .8 * h
             left, right = abs(x - x1) <= 6 and x0 <= .2 * w, abs(x - x0) <= 6 and x1 >= .8 * w
@@ -2008,7 +2048,7 @@ def propose(sig, p=PARAMS):
     for a, b in np.asarray(sig.get('rear', np.zeros((0, 2)))).reshape(-1, 2):  # see rear_camera
         keep[int(a * FPS):int(b * FPS)] = False
         notes.append(f'rear camera {int(a) // 60}:{int(a) % 60:02d}-{int(b) // 60}:{int(b) % 60:02d}')
-    for a, b in [*aerial_runs(sig), *aerial_shots(sig, cut)]:
+    for a, b in [*(drone_shots(sig, r, cut) for r in aerial_runs(sig)), *aerial_shots(sig, cut)]:
         keep[int(a * FPS):int(b * FPS)] = False
         notes.append(f'drone footage {a:.0f}-{b:.0f}s')
     for a, b in insert_shots(sig, cut):
@@ -5178,6 +5218,9 @@ def video_reason(vid, out_dir, sig_path, meta, plan):
     elif not driving and float(sig.get('step_bob', 0)) >= STEP_BOB_WALK:
         reason = (f"a walk, not a drive: the camera bobs at a walker's step rate "
                   f"({float(sig['step_bob']):.0%} of its shake)")
+    elif not driving and (walked := bob_walk_share(sig)):
+        reason = (f"a walk, not a drive: {walked[0]:.0%} of the camera's shake readings bob at a walker's step rate "
+                  f"(their middle {walked[1]:.0%})")
     # (not a ride the title says is on a scooter or bicycle, in a bike lane or a park among people: 14
     # electric scooter rides of wanderer_youtube were so left out, the 3 reviewed ones approved)
     elif not driving and title_vehicle(title_text(meta['title'])) not in NON_MOTOR \
@@ -10086,7 +10129,9 @@ def town_sign_hint(p, sig_path, out_dir, df):
 # ... Switzerland's and Liechtenstein's blue ones too, read alike; also for a channel elsewhere whose title names
 # such a country (tvfjm, at home in Liechtenstein, drives in Switzerland; user, 2026-11-09: "very visible traffic signs
 # showing when towns start and end")
-TOWN_SIGN_COUNTRIES = {'Germany', 'Austria', 'Switzerland', 'Liechtenstein'}
+# ... and Slovenia's, yellow like Austria's (tKtkKy4T9Tg: "Jesenice, Smokuč, Radovljca", Lesce's sign at 21:40, read at
+# 21:36 with the description's villages in order; user, 2026-11-29: "All five")
+TOWN_SIGN_COUNTRIES = {'Germany', 'Austria', 'Switzerland', 'Liechtenstein', 'Slovenia'}
 
 
 def town_sign_country(title, country):
@@ -11017,7 +11062,11 @@ def locate_now(p, df, home, sig_path=None, meta=None, boilerplate=frozenset()):
     # not after a GPS split that left one town (kddS8sGShKA: rural until 95:30, then Laughlin): the GPS decides
     if sig_path and len(es) == 1 and es[0].get('locality') and not p.get('route') and not es[0].get('gps') \
             and not es[0].get('chapters'):
-        es[0]['segments'] = one_place_segments(p, sig_path)
+        if (why := motorway_only(p, sig_path)):
+            p.pop('entries')
+            p['exclude'] = why
+        else:
+            es[0]['segments'] = one_place_segments(p, sig_path)
 
 
 # a one-town video whose title names a highway or a road trip still has its rural and highway stretches of this
@@ -11057,6 +11106,35 @@ def _populations(_mtime_ns):
     return {(r.locality, r.state if isinstance(r.state, str) else None, r.country):
             pd.to_numeric(r.population_locality, errors='coerce')
             for r in add_video.load_csv(add_video.FILE_PATH).itertuples()}
+
+
+# ... and a one-town video whose title names a road by its number ("Road A1 E57", "D11", "N2"), in a town under
+# METRO_POP, with no town in CLIP's view anywhere and MOTORWAY_SHARE of its minutes highway, is left out
+# (6_i9iI_8kRU, "Driving in Slovenia. Road to Ljubljana. Road A1 E57": 89%; user, 2026-11-29: "just highway, don't
+# offer such videos"). Of 23 such reviewed videos the reviewer rejected 536 min and approved 17 (2 videos: the
+# R104 by Rustenburg, the A0 by Jilava), the user's trade
+ROAD_TITLE = re.compile(r'(?<![\w-])(?:[ADEMNRS]|SS|BAB)\s?\d{1,3}(?![\w-])')
+MOTORWAY_SHARE = 0.85
+
+
+def motorway_only(p, sig_path):
+    """Why a one-town proposal p is left out as motorway driving all through (see MOTORWAY_SHARE), else None."""
+    title = p.get('title') or ''
+    loc = ((p.get('entries') or [{}])[0].get('locality')) or []
+    # (no CAR_MODEL check: its "E46" takes "E57" for a BMW)
+    if not ROAD_TITLE.search(title) \
+            or _populations(add_video._mtime_ns(add_video.FILE_PATH)).get(tuple(loc), 0) >= METRO_POP:
+        return None
+    sig = load_signals(sig_path, title)
+    if 'street' not in sig or 'town_scene' not in sig:
+        return None
+    street, town = np.asarray(sig['street'], float), np.asarray(sig['town_scene'], float).reshape(-1, 2)
+    if not len(street) or not len(town) or (town[:, 1] >= TOWN_SCORE).any():
+        return None
+    k = max(1, 60 // URBAN_EVERY_S)
+    share = float(np.mean(np.convolve(street, np.ones(k) / k, mode='same') < PARAMS['street_objects']))
+    return (f'motorway driving all through ({share:.0%} of its minutes highway, no town seen, a road number in the '
+            'title)') if share >= MOTORWAY_SHARE else None
 
 
 def one_place_segments(p, sig_path):
@@ -11985,6 +12063,10 @@ def process_channel(url, country, out_dir, pause_s=15, limit=None, download=True
                 p['entries'] = by_role(propose(load_signals(sig_path, p['title']))[0], es[0]['locality'], role)
                 p['note'] = (f"{p['note']}; the title drives {'to' if role == 'end' else 'from'} "
                              f"{es[0]['locality'][0]}: only its {role} is there, set the locality of the rest")
+                continue
+            if (why := motorway_only(p, sig_path)):
+                p.pop('entries')
+                p['exclude'] = why
                 continue
             es[0]['segments'] = one_place_segments(p, sig_path)
     # nothing names a place, neither title, description, chapters nor GPS (iHwHqW98IRQ, "Driving tour view with my
