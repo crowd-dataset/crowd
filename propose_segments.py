@@ -322,6 +322,7 @@ _AREA_WORDS = (r"metropolitan (?:city|area|region)|città metropolitana|provinci
                r"|district|department|prefecture|governorate|oblast|voivodeship")
 AREA_NAME = re.compile(rf"(?i:(?:{_AREA_WORDS}) (?:of|di|de|del|della|du) )(.+)|(.+?)(?i: (?:{_AREA_WORDS}))")
 AREA_KM = 80  # the town an area is named after lies this close to the area's middle
+REGION_CITY_POP = 100000  # see youtube_location
 
 
 def youtube_location(meta, df, home=None):
@@ -332,8 +333,23 @@ def youtube_location(meta, df, home=None):
     name, point, found = meta.get('location'), meta.get('location_point'), None
     # (not a country or region alone: "Sweden", "França" put at its middle, a village there; of 2,468 reviewed videos
     # with a location 80% name the reviewer's locality, and most of the wrong ones a country)
-    if name and _name_key((english(name) or name).strip(' .')) in _region_and_country_keys():
-        return None
+    if name and (key := _name_key((english(name) or name).strip(' .'))) in _region_and_country_keys():
+        # ... but a province named after its city is that city: "Almería" (_JQI9ua08BY, "the road to Malaga,
+        # driving into Almeria"; user, 2026-11-29), "Sofia", "Porto": the mapping's city of REGION_CITY_POP+ people of
+        # that name (nearest the point, else in the country the title names, else the biggest)
+        pop = pd.to_numeric(df['population_locality'], errors='coerce').fillna(0)
+        rows = df[(pop >= REGION_CITY_POP) & df['locality'].map(lambda x: _name_key(str(x)) == key)]
+        named = title_countries(meta.get('title') or '')
+        if point and len(rows):
+            rows = rows.assign(km=[_km(point[0], point[1], float(a), float(b))
+                                   for a, b in zip(rows['lat'], rows['lon'])])
+            rows = rows[rows['km'] <= AREA_KM].sort_values('km')
+        elif named and len(rows):
+            rows = rows[rows['country'].isin(named)]
+        if not len(rows):
+            return None
+        r = rows.iloc[0] if point else rows.loc[pop[rows.index].idxmax()]
+        return [r['locality'], r['state'] if isinstance(r['state'], str) else None, r['country']], name
     # a province, county or district: its point is the area's middle, a village there ("Metropolitan city of
     # Catania" on the slopes of Etna was Ragalna, fQzXFBTvAEg; user, 2026-11-29): the town it is named after, near
     # that point, else none
