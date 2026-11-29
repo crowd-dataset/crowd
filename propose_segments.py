@@ -4946,11 +4946,42 @@ def hd_fetch_quietly(video_id):
         print(f'  720p copy not fetched in the background: {str(e)[:120]}', flush=True)
 
 
-def analyse_video(video_id, out_dir, meta=None, signs=False, keep=False, triage=None):
+# channels (their @handle) whose videos are drives through and through, so only where the car stands parked and
+# where day turns to night or back need finding (user, 2026-11-29: Annaba web TV, "videos there are close to
+# perfect. the driver only stops sometimes to be parked"); the others added by the user the same day): analysed
+# with light_steps, nothing held back (videos over an hour too), every video not in the mapping, not only new uploads
+LIGHT_CHANNELS = ('annabawebtv', 'pakat_travels', 'vinhbtr', 'passeios_no_rio_com_uber', 'roamingnwatching')
+
+
+def light_channel(url):
+    return bool(m := re.search(r'youtube\.com/@([^/?#]+)', url or '')) and m[1].lower() in LIGHT_CHANNELS
+
+
+def light_steps(path, sig, meta, work_dir, sheet_path):
+    """analyse_video's steps for a light channel (LIGHT_CHANNELS), after the motion signals: the contact sheet, the
+    parked stops (parked_edges, parking_lots, kerb_stops), an opening or closing title, and day and night
+    (night_scene_track, night_clip_track, light_spots_track). No YOLO, signs, GPS, walking or camera checks."""
+    duration = meta.get('duration') or len(sig['motion']) / FPS
+    contact_sheet(path, duration, sheet_path)
+    sig['parked'] = np.array(parked_edges(path, sig, work_dir), float).reshape(-1, 2)
+    sig['lots'] = np.array(parking_lots(path, sig, work_dir), float).reshape(-1, 2)
+    sig['kerb'] = np.array(kerb_stops(path, sig, work_dir), float).reshape(-1, 2)
+    sig['intro_end'] = np.array(clip_intro(path, meta.get('duration'), work_dir) or 0, float)
+    sig['outro_start'] = np.array(clip_outro(path, meta.get('duration'), work_dir) or 0, float)
+    sig['chapter_cuts'] = np.array(chapter_cuts(meta), float).reshape(-1, 2)
+    sig['night_scene'] = np.array(night_scene_track(path, sig, work_dir), float).reshape(-1, 2)
+    sig['night_clip'] = np.array(night_clip_track(path, meta.get('duration'), work_dir), float).reshape(-1, 2)
+    lit = np.array(light_spots_track(path, meta.get('duration')), float).reshape(-1, 3)
+    sig['spots'], sig['lamp_spots'] = lit[:, :2], lit[:, [0, 2]]
+    sig['on_bus'] = np.array(title_vehicle(title_text(meta.get('title') or '')) == 1)
+    sig['light'] = np.array(True)
+
+
+def analyse_video(video_id, out_dir, meta=None, signs=False, keep=False, triage=None, light=False):
     """Download a low resolution copy, propose segments, write a contact sheet; the copy is deleted, or with keep
     left for the review page (LOCAL_KEPT). signs: also read the road signs (read_signs), for a drive between towns.
     triage: video_reason's arguments after the signals' path, (meta, plan), to leave a video out before its costly
-    steps (TRIAGE)."""
+    steps (TRIAGE). light: a channel of LIGHT_CHANNELS, only the stops and day and night (light_steps)."""
     STEP_TIMES['own'].clear()
     started = time.time()
     meta = meta or fetch_metadata(video_id)
@@ -4963,6 +4994,12 @@ def analyse_video(video_id, out_dir, meta=None, signs=False, keep=False, triage=
         sig['skip_norm'] = np.array(skip_norm(path, sig), float).reshape(-1, 2)
         sig['fades'] = fade_events(path)
         sig['saturation'], sig['lamps'] = dusk_colours(path)
+        if light:
+            light_steps(path, sig, meta, work_dir, os.path.join(out_dir, f'{video_id}.jpg'))
+            segments, notes = night_from_title(*propose(sig), sig, meta.get('title'))
+            np.savez_compressed(os.path.join(out_dir, f'{video_id}_signals.npz'), **sig)
+            print(step_times_line(time.time() - started), flush=True)
+            return {'meta': meta, 'segments': segments, 'notes': notes}
         # the ghosts' YOLO pass on the GPU while the steps below run (user, 2026-11-27: "make the processing of
         # videos faster"; it was 34 % of 40 analyses on lin5080, the main process waiting): only
         # side_forward_track and off_road_track read what it finds. With GHOST_BESIDE_MB free on the GPU only:
@@ -11120,6 +11157,10 @@ def process_channel(url, country, out_dir, pause_s=15, limit=None, download=True
     # whole-video proposals made without downloading get analysed now, unless someone has started on them;
     # they stay in the plan until their analysis succeeds
     reanalyse = {v for v, p in plan.items() if download and as_proposed(p)}
+    light = light_channel(url)
+    new_only = new_only and not light  # a light channel: every video not in the mapping, not only new uploads
+    if light and download:  # nothing held back on a light channel (LIGHT_CHANNELS): what was held back, now
+        reanalyse |= {v for v, p in plan.items() if p.get('deferred') and 'entries' not in p}
     committed = {}  # video -> what this run last wrote for it
 
     def commit(videos):
@@ -11134,7 +11175,7 @@ def process_channel(url, country, out_dir, pause_s=15, limit=None, download=True
                 cur = disk.get(v)
                 ours = cur is not None and json.dumps(cur, sort_keys=True) == committed.get(v)
                 if cur is None or ours or as_proposed(cur) or str(cur.get('exclude', '')).startswith('could not') \
-                        or (deferred and cur.get('deferred')):
+                        or ((deferred or light) and cur.get('deferred')):
                     disk[v] = plan[v]
                     committed[v] = json.dumps(plan[v], sort_keys=True)
             tmp = plan_path + '.tmp'
@@ -11253,7 +11294,8 @@ def process_channel(url, country, out_dir, pause_s=15, limit=None, download=True
                 except (RuntimeError, ValueError) as e:
                     print(f'  chapters not fetched: {str(e)[:80]}', flush=True)
             # footage from outside the US first (user, 2026-10-16): a channel elsewhere filming in the US waits
-            if not reason and not deferred and country.strip().lower() not in US_NAMES and us_title(meta['title']):
+            if not reason and not deferred and not light and country.strip().lower() not in US_NAMES \
+                    and us_title(meta['title']):
                 plan[vid] = {'video': vid, 'title': meta['title'], 'deferred': 'us',
                              'exclude': 'held back for later: the title names a place in the US (footage from '
                                         'outside the US first)'}
@@ -11263,7 +11305,7 @@ def process_channel(url, country, out_dir, pause_s=15, limit=None, download=True
             # a highway-titled video waits too (user, 2026-11-22: wsl5090b analysed g4shf's "UK Motorways - M5 J21
             # Weston to J25 Yeovil" in the middle of its channel): held back, proposed by the 'highway' pass, the
             # very last (after the US, multi-city and long passes; counted under "Refresh 4-5" on the status page)
-            if not reason and deferred != 'highway' and (later := later_title(meta['title'])):
+            if not reason and deferred != 'highway' and not light and (later := later_title(meta['title'])):
                 plan[vid] = {'video': vid, 'title': meta['title'], 'deferred': 'highway',
                              'exclude': f"held back for later: the title says '{later}', likely highway or country "
                                         "driving (city drives first)"}
@@ -11273,14 +11315,15 @@ def process_channel(url, country, out_dir, pause_s=15, limit=None, download=True
             # a video over LONG_LATER_S waits for the very end, after every queue phase (user, 2026-10-20: "leave
             # long videos of more than 1h for later"): held back like multi_city, proposed by the 'long' pass
             # (not in the highway pass, which comes after the long one: a long highway drive would go back and forth)
-            if not reason and deferred not in ('long', 'highway') and (meta.get('duration') or 0) > LONG_LATER_S:
+            if not reason and deferred not in ('long', 'highway') and not light \
+                    and (meta.get('duration') or 0) > LONG_LATER_S:
                 plan[vid] = {'video': vid, 'title': meta['title'], 'deferred': 'long',
                              'exclude': f"held back for later: {int(meta['duration']) // 60} min long (videos of an "
                                         "hour or less first)"}
                 touched.append(vid)
                 commit([vid])
                 continue
-            if not reason and single_city:
+            if not reason and single_city and not light:
                 if single_home is None:
                     single_home = channel_home(meta.get('channel_id'), df, plan, country) or False
                 named = title_countries(meta['title'])
@@ -11308,9 +11351,10 @@ def process_channel(url, country, out_dir, pause_s=15, limit=None, download=True
                 if (meta.get('duration') or 0) > 2 * 3600:  # run_channels.py waits longer for its silence
                     print(f'  long video: {int(meta["duration"]) // 60} min')
                 drive = drive_title(meta['title'], meta.get('description'))
-                analyse_video(vid, out_dir, meta, signs=any(r.search(english_states(drive)) for r in FROM_TO)
-                              or bool(town_sign_country(meta['title'], country)), keep=True,  # town_sign_split
-                              triage=(meta, plan))
+                signs = not light and (any(r.search(english_states(drive)) for r in FROM_TO)
+                                       or bool(town_sign_country(meta['title'], country)))  # town_sign_split
+                analyse_video(vid, out_dir, meta, signs=signs, keep=True, triage=None if light else (meta, plan),
+                              light=light)
                 time.sleep(pause_s)  # spacing requests keeps YouTube's bot check away for longer
             failures_in_a_row = 0
         except BotCheck as e:
