@@ -1,7 +1,7 @@
 <h1 align="center"><img src="docs/logo.png" height="48" alt="" align="top">&nbsp;CROWD</h1>
 
 <p align="center">
-  <b>City Road Observations With Dashcams.</b><br>
+  <b>City Road Observations With Dashcams (CROWD).</b><br>
   A global dataset of continuous urban dashcam driving from YouTube, cut into segments per city, with YOLO detections
   of pedestrians and vehicles for cross-cultural research on road users.
 </p>
