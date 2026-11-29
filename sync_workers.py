@@ -141,6 +141,7 @@ DASHBOARD = 'http://131.155.233.55:8090/status.json'  # the compute dashboard on
 HEALTH = os.path.join(rc.ROOT, 'worker_health.json')  # the latest check_workers, shown on the review hub
 LOW_GPU, LOW_CPU, LOW_FOR = 5, 15, 30  # % mean load (GPU, else CPU) over this many minutes: look why it is low
 STUCK_MIN = 60  # no new runner.log line for this long while it should be working
+COPY_S = 300  # a worker's video copies moved for at most this long a sync (see sync)
 PROBLEM = re.compile(r'sign in|bot check|quota|refused|Traceback|Error|could not|failed', re.I)
 HELPED = re.compile(r'^\d\d:\d\d\s+fetched through ')  # a helper fetched it (ps._yt_dlp_elsewhere): no problem
 
@@ -258,12 +259,22 @@ def sync(host):
     remote_state = json.loads(ssh(host, f'cat {rem}/_output/proposals/channels.json 2>/dev/null || echo "{{}}"'))
     state = rc.load_state()
     # the analysis copies of the proposed videos (ps.LOCAL_KEPT) of every channel, moved here before the plans that
-    # show them, in one go
-    r = subprocess.run(['rsync', '-am', '--remove-source-files', '--include', '/*/',
-                        '--include', f'/*/{ps.LOCAL_VIDEOS}/', '--include', f'/*/{ps.LOCAL_VIDEOS}/*{ps.LOCAL_KEPT}',
-                        '--exclude', '*', f'{alias}:{rem}/_output/proposals/', rc.ROOT + '/'], capture_output=True)
-    if r.returncode not in (0, 23, 24):
-        raise subprocess.CalledProcessError(r.returncode, r.args, r.stdout, r.stderr)
+    # show them, in one go; at most COPY_S a worker, the rest with the next sync: lin5080c's 1.6 GB over lin5080's
+    # Wi-Fi held the 13:04 sync past run_channels' 30 min (2026-11-29), so lin5080c, lin5080d and lin4080, the last
+    # ones, were never synced and their batches never reached the hub (a review page streams a video not copied yet)
+    cmd = ['rsync', '-am', '--remove-source-files', '--include', '/*/',
+           '--include', f'/*/{ps.LOCAL_VIDEOS}/', '--include', f'/*/{ps.LOCAL_VIDEOS}/*{ps.LOCAL_KEPT}',
+           '--exclude', '*', f'{alias}:{rem}/_output/proposals/', rc.ROOT + '/']
+    with subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as proc:
+        try:
+            out, err = proc.communicate(timeout=COPY_S)
+        except subprocess.TimeoutExpired:
+            proc.terminate()  # rsync removes the file it was writing; those moved stay moved
+            out, err = proc.communicate()
+            print(f'{host}: video copies not all moved in {COPY_S // 60} min: the rest with the next sync')
+        else:
+            if proc.returncode not in (0, 23, 24):
+                raise subprocess.CalledProcessError(proc.returncode, cmd, out, err)
     for url, c in remote_state.items():
         name = c['name']
         r = subprocess.run(['rsync', '-az', '--exclude', 'plan.json', '--exclude', '*.tmp',
