@@ -12634,7 +12634,11 @@ background:#fff;color:#222;font-size:13px;cursor:pointer}
     <tr class="addrow"><td colspan="5">
       <button class="small newseg" data-video="{{ p.video }}" data-entry="{{ ei }}" onclick="newSegment(this)"
               title="from the current video time (or after the last segment) to the next segment or the end">
-        + new segment{{ ' in ' ~ e.locality[0] if e.locality }}</button></td></tr>
+        + new segment{{ ' in ' ~ e.locality[0] if e.locality }}</button>
+      {%- if e.locality %}
+      <button class="small newseg" data-video="{{ p.video }}" data-entry="{{ ei }}" data-new-locality="1"
+              onclick="newSegment(this)" title="the same, under a new locality group whose locality you then pick">
+        + new segment in a new locality</button>{% endif %}</td></tr>
   {% endfor %}
   </table>
   <button class="small" data-video="{{ p.video }}" onclick="addLocality(this)"
@@ -13161,7 +13165,7 @@ async function saveLocality(el) {
   updateApproveRest(box.closest('.video'));
   // the group's "+ new segment in …" names the locality just set, not the one the page was loaded with
   const add = document.querySelector(
-    `button.newseg[data-video="${box.dataset.video}"][data-entry="${box.dataset.entry}"]`);
+    `button.newseg[data-video="${box.dataset.video}"][data-entry="${box.dataset.entry}"]:not([data-new-locality])`);
   if (add) add.textContent = `+ new segment in ${locality}`;
   status.textContent = out.new ? 'new locality: created on Apply, with the lookups the add-video form makes'
                                : '✓ in the mapping';
@@ -13347,7 +13351,7 @@ async function newSegment(btn) {
   const video = btn.dataset.video;
   const here = ytReady && playingVideo() === video;
   const res = await fetch('add', { method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ video, entry: +btn.dataset.entry,
+    body: JSON.stringify({ video, entry: +btn.dataset.entry, new_locality: !!btn.dataset.newLocality,
                            at: here ? Math.floor(ytPlayer.getCurrentTime()) : null,
                            duration: here ? Math.floor(ytPlayer.getDuration()) : null }) });
   if (!res.ok) { alert((await res.json()).error); return; }
@@ -13997,13 +14001,20 @@ def review(plan_path, port=None):
     @app.route('/add', methods=['POST'])
     def add_segment():
         """A new segment under a locality group, from the given time (or after the video's last segment)
-        up to the video's next segment or its end."""
+        up to the video's next segment or its end. new_locality: under a new locality group instead (the video's
+        empty one if it has one), whose locality is then picked (user, 2026-11-29: "+ new segment in a new
+        locality" beside "+ new segment in Elm")."""
         d = request.get_json()
         plan = load()
         p = next((p for p in plan if p['video'] == d['video'] and 'entries' in p), None)
         if p is None or d['entry'] >= len(p['entries']):
             return jsonify(error=stale), 409
         e = p['entries'][d['entry']]
+        if d.get('new_locality'):
+            e = next((x for x in p['entries'] if not x['segments'] and not x.get('locality')), None)
+            if e is None:
+                e = {'locality': None, 'guessed': False, 'segments': []}
+                p['entries'].append(e)
         taken = sorted((s['start'], s['end']) for x in p['entries'] for s in x['segments']
                        if s.get('decision') != 'reject')
         start = int(d['at']) if d.get('at') is not None else max((b for _, b in taken), default=0)
@@ -14018,7 +14029,9 @@ def review(plan_path, port=None):
         end = min(ends)
         if end - start < 1:
             return jsonify(error='no room for a new segment there'), 400
-        before = [s for s in e['segments'] if s['end'] <= start]
+        # day or night as the segment before it, in this group (in any group for a new one)
+        before = sorted((s for x in ([e] if e['segments'] else p['entries']) for s in x['segments']
+                         if s['end'] <= start), key=lambda s: s['end'])
         night = before[-1]['night'] if before else (e['segments'][0]['night'] if e['segments'] else 0)
         e['segments'] = sorted(e['segments'] + [{'start': start, 'end': end, 'night': night}],
                                key=lambda s: s['start'])
