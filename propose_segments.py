@@ -6773,7 +6773,8 @@ VEHICLE_WORDS = {'van', 'bus', 'car', 'cab', 'taxi', 'tram', 'truck', 'camper', 
 
 
 def _title_locality(title, df, exact_case=False, word_needs_state=False):
-    title = DISTANCE_FROM.sub(' ', english_states(title) or '')
+    # letters as the mapping writes them: "A" + a combining ring is "Å" (Tjcd2Tk5voc's "ÅRE"; user, 2026-11-30)
+    title = DISTANCE_FROM.sub(' ', unicodedata.normalize('NFC', english_states(title) or ''))
     # a small town named by an ordinary word (White, GA; Lead, SD; Happy, TX: ordinary) counts only with its state
     # or its country named too: "White Background Street Noise" (D-96O5mS1m4), "Where Does This Nashville Street
     # Lead?" (user, 2026-10-20). Of 40 reviewed title guesses of such towns the reviewer changed or rejected 36;
@@ -6800,6 +6801,11 @@ def _title_locality(title, df, exact_case=False, word_needs_state=False):
                 continue
             # short aliases such as "LA" only count in capitals, so "la" in a Spanish title does not match
             flags = 0 if exact_case or len(name) <= 3 else re.I
+            written = re.escape(name)
+            # ... or all in capitals when the title names its country too: "DRIVE TOUR SWEDEN - ÅRE SKI AREA" is Åre
+            # (Tjcd2Tk5voc; user, 2026-11-30)
+            if len(name) <= 3 and name != name.upper() and row['country'] in named:
+                written = f'(?:{written}|{re.escape(name.upper())})'
             # "New Ringgold" is not Ringgold: a "New" before a name makes it another place
             # and "Jerome Ave" is a street, not Jerome
             # likewise "Mt. Lebanon" is not Lebanon, nor "Fort Lee" Lee or "Port Jefferson" Jefferson
@@ -6808,7 +6814,7 @@ def _title_locality(title, df, exact_case=False, word_needs_state=False):
             # nor part of a name with an apostrophe in it: "Rural roads in Lin’an" is no Lin, Albania (s4w6a0_vGfQ;
             # user, 2026-10-30), but "Boston's streets" is Boston and "Tunnel d'Aragnouet" Aragnouet
             pattern = (rf'(?<!\w)(?<![Nn]ew\s)(?<!Mt\.\s)(?<!Mt\s)(?<!Mount\s)(?<!Ft\.\s)(?<!Fort\s)'
-                       rf'(?<!St\.\s)(?<!Saint\s)(?<!Port\s)(?<![Uu]pstate\s){re.escape(name)}(?!\w)'
+                       rf'(?<!St\.\s)(?<!Saint\s)(?<!Port\s)(?<![Uu]pstate\s){written}(?!\w)'
                        rf'(?![\'’](?!s\b)\w)'
                        rf'(?!\.?\s+(?:{STREETS}|St|Inn|Park)\b(?!\s+(?:{AMBIENCE_WORDS})\b))'
                        # ... nor "White Noise" White, GA (rL6jIS8yhMI, 0SYdMalf8Yo, c3m1ExoLevo: "Nashville Road
@@ -6817,7 +6823,11 @@ def _title_locality(title, df, exact_case=False, word_needs_state=False):
             if (word_needs_state and name.lower() in COMMON_WORDS) or name.lower() in DEMONYMS:
                 if not isinstance(row['state'], str):
                     continue
-                pattern += rf',\s*{re.escape(row["state"])}\b'
+                # (the state's code or its name: "Apex, North Carolina", EJE5JcJQVUQ; user, 2026-11-30)
+                written_state = re.escape(row['state'])
+                if row['country'] == 'United States' and row['state'] in STATE_NAMES:
+                    written_state += f'|(?i:{re.escape(STATE_NAMES[row["state"]])})'
+                pattern += rf',\s*(?:{written_state})\b'
             state = row['state'] if isinstance(row['state'], str) else ''
             spans = [m.span() for m in re.finditer(pattern, title or '', flags)
                      if not (word_needs_state and (other := re.match(r',\s*([A-Z]{2})\b', (title or '')[m.end():]))
@@ -6847,6 +6857,14 @@ def _title_locality(title, df, exact_case=False, word_needs_state=False):
                 return None
             wrong.add(loc)
     found = {(loc, span) for loc, span in found if loc not in wrong}
+    # a name inside a state's or a country's longer name is no place: "Carolina" in "Cary, North Carolina" is no
+    # Carolina, Puerto Rico (relaxingwalks: 13 drives in Cary, Raleigh, Apex, ... found no locality in their
+    # descriptions; user, 2026-11-30)
+    regions = [m.span() for region in (*add_video.US_STATE_CODES, *COUNTRIES) if ' ' in region
+               for m in re.finditer(rf'(?<!\w){re.escape(region)}(?!\w)', title, re.I)]
+    found = {(loc, (a, b)) for loc, (a, b) in found
+             if not any(x <= a and b <= y and (x, y) != (a, b) for x, y in regions)}
+    spanned = found
     found = {loc for loc, (a, b) in found
              if not any(x <= a and b <= y and (x, y) != (a, b) for other, (x, y) in found if other != loc)
              and not any(other != loc and re.fullmatch(r',\s*', title[y:a])
@@ -6874,6 +6892,19 @@ def _title_locality(title, df, exact_case=False, word_needs_state=False):
               or re.search(rf',\s*{code}\b', title)}
     if states:
         found = {loc for loc in found if loc[2] != 'United States' or not loc[1] or loc[1] in states}
+        # ... and a place found in the state named beats one abroad: "the Preston golf neighborhood in Cary, North
+        # Carolina" is no Preston, England (A_cPQJt-id4; user, 2026-11-30)
+        if any(loc[2] == 'United States' and loc[1] in states for loc in found):
+            found = {loc for loc in found if loc[2] == 'United States'}
+    # in a description (word_needs_state) naming several towns, the one written with its state is where it was
+    # filmed: "Kitts Creek in Morrisville, North Carolina, ... a short drive from Raleigh, Durham, Cary" is Morrisville
+    # (U_Z2pOR58RU; user, 2026-11-30). Not "between Cary and Pittsboro, North Carolina" (cVeh-WT-UCU: New Hill)
+    if word_needs_state and len(found) > 1 and not re.search(r'\bbetween\b', title, re.I):
+        with_state = {loc for loc, (a, b) in spanned if loc in found and loc[2] == 'United States'
+                      and loc[1] in STATE_NAMES
+                      and re.match(rf',\s*(?:{loc[1]}|(?i:{re.escape(STATE_NAMES[loc[1]])}))\b', title[b:])}
+        if len(with_state) == 1:
+            found = with_state
     if len(found) > 1 and len({loc[0] for loc in found}) == 1:  # namesakes: a big city beats small towns
         pop = {loc: float(pd.to_numeric(df.loc[(df['locality'] == loc[0]) & (df['country'] == loc[2])
                                                & ((df['state'] == loc[1]) if loc[1] else df['state'].isna()),
@@ -7442,6 +7473,13 @@ def _osm_place(phrase, country_codes, near=None, reach_km=None, home=None):
     # Municipality", "Limassol Municipality" (nysE6ldTxtc: "PAPHOS CITY"; user, 2026-11-07)
     if town and (bare := re.sub(r'\s+Municipality$', '', town)) != town \
             and _name_key(bare) in (wanted, _name_key(phrase.split(',')[0])):
+        town = bare
+    # ... and a district is its town of that name, the phrase's or one the mapping has: "Huyện Giồng Trôm" ("Giong
+    # Trom District") was offered as a new locality "Giồng Trôm District" beside the mapping's Giồng Trôm
+    # (tg7-NDR2hrQ, VinhBTr; user, 2026-11-30)
+    if town and (bare := re.sub(r'\s+District$', '', town)) != town \
+            and (_name_key(bare) in (wanted, _name_key(phrase.split(',')[0]))
+                 or bare.lower() in _all_mapping_names()):
         town = bare
     if town and _country_code(a) == 'CY':  # ... and its villages "Kouklia Community" (as _osm_reverse)
         town = re.sub(r'(?<=\w) (?:Community|Municipality)$', '', town)
@@ -8910,6 +8948,29 @@ def _mapping_keys_at(_mtime):
     return frozenset(_name_key(x) for x in add_video.load_csv(add_video.FILE_PATH)['locality'].dropna())
 
 
+# a title opening with two localities of the mapping: "SARANDE - KSAMIL 🇦🇱 Driving Real-Time" (rRi4osOo4JA,
+# albertvideomaker: proposed as Sarandë all through; user, 2026-11-30: "drive between 2 towns in title"). Of 76
+# reviewed titles opening "A - B" only 7 were reviewed in both (the rest streets, districts, "Poland - Driving"); of
+# the 9 whose A and B are localities of the mapping more than HEAD_PAIR_KM apart all were drives between towns (5
+# approved in both, 4 in one or along the way)
+HEAD_PAIR = re.compile(r"^([A-ZÀ-ÞĀ-Ž][\w'’.-]*(?: [A-ZÀ-ÞĀ-Ž][\w'’.-]*){0,2})\s[-–—]\s"
+                       r"([A-ZÀ-ÞĀ-Ž][\w'’.-]*(?: [A-ZÀ-ÞĀ-Ž][\w'’.-]*){0,2})"
+                       r"\s*(?:[\U0001F1E6-\U0001F1FF]|\||$|[-–—]\s)")
+HEAD_PAIR_KM = 3
+
+
+def head_pair(title):
+    """(A, B) of a title opening "A - B" (HEAD_PAIR) when both are localities of the mapping more than HEAD_PAIR_KM
+    apart, else None."""
+    if not (m := HEAD_PAIR.search(title or '')) or not os.path.exists(add_video.FILE_PATH):
+        return None
+    names = _localities_by_name(os.stat(add_video.FILE_PATH).st_mtime_ns)
+    a, b = (names.get(_name_key(x)) or [] for x in m.groups())
+    if any(_km(float(x[1]), float(x[2]), float(y[1]), float(y[2])) > HEAD_PAIR_KM for x in a for y in b):
+        return m.groups()
+    return None
+
+
 def tail_pair(title):
     """(A, B) of a title ending in a drive word, the country's name and two towns, parted by a dash or several
     spaces, or two one-word names; else None."""
@@ -9091,7 +9152,7 @@ def drive_title(title, description):
     # "Manchester-M62-Leeds" (J7_Pm8ec-28; user, 2026-10-19): two places with the road between them
     if (m := ROAD_PAIR.search(title)) and not {w.lower() for w in f'{m[1]} {m[3]}'.split()} & DASH_NOT_PLACE:
         return f'from {m[1]} to {m[3]} via {m[2]}'
-    if pair := tail_pair(title):
+    if pair := tail_pair(title) or head_pair(title):
         return f'from {pair[0]} to {pair[1]}'
     if len(stops := maps_stops(description)) >= 2:  # a route on Google Maps linked in the description
         return f'from {stops[0]} to {stops[-1]}'
@@ -10147,7 +10208,10 @@ def town_sign_hint(p, sig_path, out_dir, df):
 # showing when towns start and end")
 # ... and Slovenia's, yellow like Austria's (tKtkKy4T9Tg: "Jesenice, Smokuč, Radovljca", Lesce's sign at 21:40, read at
 # 21:36 with the description's villages in order; user, 2026-11-29: "All five")
-TOWN_SIGN_COUNTRIES = {'Germany', 'Austria', 'Switzerland', 'Liechtenstein', 'Slovenia'}
+# ... and Sweden's, blue and white like Switzerland's (x8SIArYli7U, brunocontents: Nälden's sign at 46:36, read
+# "Nalden" at 46:40 in the 720p video, where the reviewer's Nälden starts; only its opening's signs had been read, so
+# the drive was proposed as Krokom; user, 2026-11-30: "sign of entering city")
+TOWN_SIGN_COUNTRIES = {'Germany', 'Austria', 'Switzerland', 'Liechtenstein', 'Slovenia', 'Sweden'}
 
 
 def town_sign_country(title, country):
