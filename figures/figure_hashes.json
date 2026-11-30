@@ -1,389 +1,389 @@
 {
 "area_contributors_footage": {
-"html": "1395c2f803742f90",
-"png": "5008fc8c5ffb1288"
+"html": "6bfb9721d4f6fa71",
+"png": "6d60d3e62cc34589"
 },
 "bar_continent_time_of_day": {
-"html": "a4802216517e6f21",
-"png": "45d466698cddc8bc"
+"html": "71931fde5c0dd304",
+"png": "1ff3a1b8cd7b458c"
 },
 "bar_footage_population_band": {
-"html": "eb64522cd537c6cb",
-"png": "f8318e82ab628cef"
+"html": "d5a98afe40005ccf",
+"png": "eb93b3c7583c78e8"
 },
 "bar_pedestrians_city_size": {
-"html": "b03f688355280f7f",
-"png": "f50917092e1869d1"
+"html": "e93d88f67407e891",
+"png": "aff7ad57499ea083"
 },
 "bar_pedestrians_vehicle_type": {
-"html": "cdc919265744f44c",
-"png": "e3f4bdee258de7af"
+"html": "e32bac9573040c16",
+"png": "08e8e79c71c09e68"
 },
 "bar_road_user_mix": {
-"html": "267e7ff06e291a68",
-"png": "8cbe0597bd45922a"
+"html": "4cfffbe6ac6f38bb",
+"png": "c8cdf19d64a2a45f"
 },
 "bar_road_user_mix_continent": {
-"html": "b17b1ecf8fd503b9",
-"png": "5241872f3480bfe6"
+"html": "f7953beb1367fb07",
+"png": "f18f81e541849a74"
 },
 "bar_road_users_day_night": {
-"html": "b71114e3275f5f94",
-"png": "8e6f325b0fae3453"
+"html": "85e5cc2d02a5104c",
+"png": "7faeb5db6f77f034"
 },
 "bar_vehicle_type_continent": {
-"html": "882a8018a4fe225b",
-"png": "bb1b9a47e98d6d9f"
+"html": "8e6ac3ac4a719c9d",
+"png": "2565b4e732f0b146"
 },
 "bar_vehicle_type_time_of_day": {
-"html": "5aa9e92f3e92f55a",
-"png": "6292dd409d50fd18"
+"html": "c61f0ae4ba788b7a",
+"png": "d6dc659f7c033cbc"
 },
 "box_pedestrians_per_minute_continent": {
-"html": "a36ec21723411724",
-"png": "cfe60fbc45ae6917"
+"html": "b11fa35ef7df2331",
+"png": "37ac5ecfd1c2ca83"
 },
 "box_segment_length": {
-"html": "254d9b5bb905378c",
-"png": "a47373e47e254db2"
+"html": "0bdeb59dae390f25",
+"png": "25cccc92ecf356e0"
 },
 "bubble_bicycles_gdp": {
-"html": "ed44af1546534555",
-"png": "6382887ee82f86d5"
+"html": "c827e4602edf4f13",
+"png": "6ccd736baa8cb50c"
 },
 "bubble_cars_gdp": {
-"html": "cd1b94b53076674c",
-"png": "2dc803f40392416c"
+"html": "70ec706907482ce5",
+"png": "f2fcd8b6526604fc"
 },
 "bubble_channels_vs_footage": {
-"html": "f8e6be648fab87c0",
-"png": "dda94af9f9689d92"
+"html": "7afe696045b64f4a",
+"png": "db74c0c22f52639e"
 },
 "bubble_footage_per_capita_gdp": {
-"html": "4dcfe51234b181a1",
-"png": "4a50a633c314e275"
+"html": "0435119bb755849b",
+"png": "fa3a09acef797b72"
 },
 "bubble_motorcycles_gdp": {
-"html": "542afc2eda2816e8",
-"png": "73139fc18eae9e76"
+"html": "fe5fc8bc6adf054a",
+"png": "391a6f1be0cceb40"
 },
 "bubble_pedestrian_deaths_vs_pedestrians": {
-"html": "238acca742234264",
-"png": "38dd5353b889d942"
+"html": "efb318789963bf76",
+"png": "980e56f0f8622c36"
 },
 "bubble_pedestrians_gdp": {
-"html": "f3dbf6a6ee35715a",
-"png": "0d4af48786d475af"
+"html": "bfea7a9eeb226c46",
+"png": "163706a5da5b0093"
 },
 "bubble_road_deaths_vs_pedestrians": {
-"html": "0649656d215310dc",
-"png": "08e8a96e3b2dd100"
+"html": "2e21c3ac716a7605",
+"png": "abc907604daa1993"
 },
 "dot_pedestrians_per_minute": {
-"html": "4bb85d2f6aea52fd",
-"png": "76c2ed8276580ae6"
+"html": "afe88dda6fa59777",
+"png": "85ce615371ed2096"
 },
 "dumbbell_footage_population_share": {
-"html": "6d6daa97641b5675",
-"png": "05c058bfe7d3eda9"
+"html": "1cefe4f38f26020c",
+"png": "d5184d468fec94fd"
 },
 "dumbbell_pedestrians_day_night": {
-"html": "1d2b7031d9e19c29",
-"png": "46eb8a32127150c2"
+"html": "79a80f26f02df7f5",
+"png": "f3b2660b3db78c20"
 },
 "globe_localities_footage": {
-"html": "9f002a1d58ab0139",
-"png": "df512c558bcf537b"
+"html": "f1c0ce328b7a3593",
+"png": "69fc9ff4f8756824"
 },
 "globe_localities_footage_spikes": {
-"html": "0436864f3731c5ce",
-"png": "140643bb4d47f5a6"
+"html": "2857888de404fe3e",
+"png": "395f6a95c1d32088"
 },
 "globe_localities_widget": {
-"png": "904cb7e2401bcaae"
+"png": "f0a68555f0b631c2"
 },
 "heatmap_road_users_per_minute": {
-"html": "ab0347acbf95ed3d",
-"png": "c6961b9dedf9eea5"
+"html": "2cd69d76b24972ca",
+"png": "cb8e794e71acabfc"
 },
 "hist_months": {
-"html": "ca5ed6639dd64ce4",
-"png": "f20b07a962577966"
+"html": "653c90bd724eb7f5",
+"png": "5d64ca2093acdd6e"
 },
 "hist_pedestrians_per_minute_segment": {
-"html": "b4a46bef4ee1aec8",
-"png": "88bf4974473326f6"
+"html": "bcf012f6a520def6",
+"png": "ae5daec175b910e1"
 },
 "hist_segment_length": {
-"html": "bdeabb098623705d",
-"png": "0e929d95196e9161"
+"html": "baea86bfdbf30be3",
+"png": "79bee1ecd0e34f5b"
 },
 "line_channel_concentration": {
-"html": "46fbb37927c41e82",
-"png": "dfe558e91fff8fed"
+"html": "430a6437d6cfa2e0",
+"png": "4090f555f88fdb31"
 },
 "line_road_users_upload_year": {
-"html": "9795e813803734c4",
-"png": "c3b01b672ce1795c"
+"html": "dc3d42c8dc10144e",
+"png": "efc2acc8e9a1c01f"
 },
 "map_bicycles_smoothed_europe": {
-"html": "03219c1fe55158a6",
-"png": "2540cdf14a90b774"
+"html": "9254ebb7c2dac3a6",
+"png": "5e17e83f2210afd1"
 },
 "map_channel_footprints": {
-"html": "75b4ff83280d3e15",
-"png": "0d7aa70cfd632d20"
+"html": "bf63f53b1b301b67",
+"png": "facbf0ea4149a525"
 },
 "map_density_footage_asia": {
-"html": "ce0baafe07ec80a8",
-"png": "302c38dae03313c6"
+"html": "95156c43640cb974",
+"png": "aafcfe24cad2aa20"
 },
 "map_density_footage_europe": {
-"html": "0b5c962b0bf25421",
-"png": "b132026fbf32fea5"
+"html": "ff7e7570654ef421",
+"png": "f688a9439ad0afcd"
 },
 "map_density_footage_north_america": {
-"html": "9d65cb84b1415382",
-"png": "e77cae7918ab1705"
+"html": "89c40b4d7db3d514",
+"png": "fb97999b11e680a4"
 },
 "map_detection_coverage": {
-"html": "894ecfde1e71a82d",
-"png": "a9725b69cf28ad3d"
+"html": "ac84c12797aa1837",
+"png": "1bfe69973434513e"
 },
 "map_distance_to_footage_asia": {
 "html": "0e25051f18ce4ee6",
 "png": "938ccf1d5b7bd975"
 },
 "map_distance_to_footage_europe": {
-"html": "e8daa3163e5bf615",
-"png": "90519d02d6eb48d6"
+"html": "13f4211fd9692354",
+"png": "35a4907f72fe9238"
 },
 "map_distance_to_footage_north_america": {
-"html": "44eb374dcdd817bd",
-"png": "496bb8ff45e34920"
+"html": "04efc7ba4b730406",
+"png": "e3121ac6bc510d06"
 },
 "map_effective_channels": {
-"html": "a64ef5b63e63fbbe",
-"png": "adc3c6b2655f6898"
+"html": "7458a4e92e677a99",
+"png": "bfaa888bada680c9"
 },
 "map_eu_regions_bicycles": {
-"html": "b0a331e9d4703f6e",
-"png": "6e75ddd29ade2d44"
+"html": "387e79f8c2a12bdc",
+"png": "ad543d0dca6b569d"
 },
 "map_eu_regions_footage": {
-"html": "4c4512ac4b013932",
-"png": "3c7f270a626649d1"
+"html": "a4debb937d81c3a8",
+"png": "f8300a3ba733d018"
 },
 "map_eu_regions_footage_per_capita": {
-"html": "a54d1f9a8a4a8f34",
-"png": "3d17accb2519a6d0"
+"html": "48e1de83a5bd6d8d",
+"png": "e60a567a79e0f466"
 },
 "map_eu_regions_night_share": {
-"html": "2d270ae84a8d2037",
-"png": "13cfc268793df0b6"
+"html": "d510110518316dec",
+"png": "7c65c1527ce1d0ca"
 },
 "map_eu_regions_pedestrians": {
-"html": "5f817a440d09835a",
-"png": "07b1fb2bf1082fef"
+"html": "74b7aca85528820a",
+"png": "209db6a101bb3e4b"
 },
 "map_footage_africa": {
-"html": "4c92401afefbf5c3",
-"png": "c6f78fa608b80da6"
+"html": "db53c8826346f2b6",
+"png": "d611c7dd2e3c15da"
 },
 "map_footage_asia": {
-"html": "9b3e00771b1c7d4e",
-"png": "114edc351b324339"
+"html": "74312be3c1884286",
+"png": "e2c3923221b24f74"
 },
 "map_footage_europe": {
-"html": "c40e4a42c99df3d2",
-"png": "bddd0ef2cd38dfa0"
+"html": "561cd21343b88991",
+"png": "ac2867bd45e6c3f9"
 },
 "map_footage_north_america": {
-"html": "755aaccbd17b042c",
-"png": "6cb3e0ef25315a12"
+"html": "24d83a9936b40607",
+"png": "c3aeeb7d809aa1e5"
 },
 "map_footage_oceania": {
-"html": "545ae44a5f128c2c",
-"png": "f0ea7d644c57f377"
+"html": "a9a8d697f21280be",
+"png": "3d17729c635fecac"
 },
 "map_footage_per_capita": {
-"html": "3bc914a561f1cee6",
-"png": "69dcdd395db65177"
+"html": "dca861ae4be08ee0",
+"png": "8687c8f95fdbf170"
 },
 "map_footage_per_capita_europe": {
-"html": "21ab800fde7f3a48",
-"png": "ce7477d9ff6f8748"
+"html": "7d15d8e9af932663",
+"png": "3ab0f55b91df1172"
 },
 "map_footage_south_america": {
-"html": "08ada649d01a9863",
-"png": "30d3d4a531834af0"
+"html": "ab5cfe01a1d5597f",
+"png": "2354eea247a04f7f"
 },
 "map_localities_footage": {
-"html": "b0135558c9703489",
-"png": "ccafe5b7673bfd03"
+"html": "e2ddc51579729bef",
+"png": "67533fab6f639289"
 },
 "map_motorcycle_share_europe": {
-"html": "81609c9f773e5d04",
-"png": "f56e12996226f8ab"
+"html": "876aa3dd96b3acdf",
+"png": "385b82ee0a679ea8"
 },
 "map_night_share": {
-"html": "cf0b2af346eb0116",
-"png": "d55f547b3f2d8334"
+"html": "0a755cb553fbfc2f",
+"png": "9a94a5b2f72e1283"
 },
 "map_night_share_europe": {
-"html": "a1e1d90e0703ac64",
-"png": "4c869ffe6c7dfb0a"
+"html": "195f173dec746073",
+"png": "fc8e206a12076a45"
 },
 "map_night_share_smoothed_europe": {
-"html": "f8d55c844ea655b1",
-"png": "138f34eb0901cbc7"
+"html": "387f239e5a0cdb46",
+"png": "3f7355e556b7635b"
 },
 "map_pedestrians_per_minute": {
-"html": "d48992c66419ebb9",
-"png": "3efe3a11254930e7"
+"html": "73442c0313a7fe67",
+"png": "3754d5388f8a7005"
 },
 "map_pedestrians_per_minute_europe": {
-"html": "3ea643f79e9f7ac3",
-"png": "8402e85ce67111d1"
+"html": "5e6b42999e3161ee",
+"png": "a6893f0167fcd448"
 },
 "map_pedestrians_smoothed_europe": {
-"html": "511de34c427a8823",
-"png": "e3261d8a9552dc17"
+"html": "fc282d83f4872383",
+"png": "62b1ee2743cb12b5"
 },
 "map_top_channel_share": {
-"html": "a7751abf2756e6df",
-"png": "cb87bc926ff620ca"
+"html": "ecca7df45c7ea32c",
+"png": "2e256eb900e33402"
 },
 "map_two_wheeler_share": {
-"html": "a2014cd8bdef456b",
-"png": "2437f220c894c750"
+"html": "f473fadecce92b56",
+"png": "b295abe136eb8cee"
 },
 "map_upload_year_europe": {
-"html": "31c33da8ac1a75bb",
-"png": "6f0c6b9554141b17"
+"html": "71a3503efbe9ee6f",
+"png": "dff979e6da66b3f9"
 },
 "map_us_counties_footage": {
-"html": "bde3f041b889658d",
-"png": "bdde285d0de1b2f9"
+"html": "dd428b2e95fe1d53",
+"png": "ce1e7db9114b3f46"
 },
 "map_us_counties_footage_per_capita": {
-"html": "a31218469f92149f",
-"png": "6121ca9ace05d887"
+"html": "377feafc37eaefdb",
+"png": "babc84ad976532ba"
 },
 "map_us_counties_night_share": {
-"html": "2f9e92bd6f0cac65",
-"png": "0fd95e0b3e86380e"
+"html": "37c4d2019187bcf1",
+"png": "5539149aca1f226a"
 },
 "map_us_counties_pedestrians": {
-"html": "47a0278e70c08a80",
-"png": "80451ed5a9ae0a11"
+"html": "dad3ef6d5f7106f3",
+"png": "76c720b3cf81ec8f"
 },
 "map_us_states_footage": {
-"html": "05a85626630a4b6a",
-"png": "e49ac7b69b2ad97e"
+"html": "505ba445582001f1",
+"png": "6fe60f74d584ea21"
 },
 "map_walkable_minutes_countries_europe": {
-"html": "800c63864fa1f10c",
-"png": "61de8455c1b37d43"
+"html": "22fa5b380b02dc7d",
+"png": "21a6d8c5dd36d6e8"
 },
 "map_walkable_minutes_europe": {
-"html": "9318e6e5dcc51987",
-"png": "4dda66c359f4b199"
+"html": "305af4a7bf6184cb",
+"png": "b42c85de4e254d39"
 },
 "mapbox_map_all": {
-"html": "050231c23c5e190f",
-"png": "732266da0247b816"
+"html": "6923f0ffe94940aa",
+"png": "3b7cba1302a3b4bb"
 },
 "mapbox_map_all_pop": {
-"html": "f177184303664c5c",
-"png": "27364a38a0b87e41"
+"html": "294234e0beac001d",
+"png": "3bbe2e4d652cbcac"
 },
 "mapbox_map_all_time": {
-"html": "eca70565f7ce5b39",
-"png": "72cd018de9dbf97e"
+"html": "3818710181842707",
+"png": "80abfc034ab133cb"
 },
 "mapbox_map_all_videos": {
-"html": "a462ed294f3568b4",
-"png": "92ea8ddf0a32a0af"
+"html": "05571b816fe31d64",
+"png": "90d1dcfee4e73cbd"
 },
 "scatter_all_country_total_time-video_count": {
-"html": "90892e5821c2a22f",
-"png": "533be7d9eafc370d"
+"html": "5c8c8402ab917fd7",
+"png": "2ea0275ad58c5f6f"
 },
 "scatter_all_country_total_time-video_count_linear": {
-"html": "3ba6440af65bbc06",
-"png": "4783c85d9948db7f"
+"html": "276dd7b309c90864",
+"png": "e755f52f881ca619"
 },
 "scatter_all_total_time-video_count": {
-"html": "43de8ea31064e115",
-"png": "6de259582ef38cf3"
+"html": "fbac6b703d090fce",
+"png": "d8492bc69c76b01d"
 },
 "scatter_all_total_time-video_count_linear": {
-"html": "76f92df5169c9f2f",
-"png": "3d1ab205d82f77a4"
+"html": "ada207abce7ba848",
+"png": "be120a2351261dea"
 },
 "scatter_gmp_footage": {
-"html": "17f0c027e9db9797",
-"png": "17c5bfc12a504e7d"
+"html": "cff557245f3a7317",
+"png": "0af21ef985f7c653"
 },
 "scatter_indicators_footage": {
-"html": "40e776e3d402e8a2",
-"png": "6f3bfe2665df4b29"
+"html": "a56aa09f73aee729",
+"png": "06b3e6dea10bc406"
 },
 "scatter_indicators_pedestrians": {
-"html": "ccb2e79e4b30734e",
-"png": "3e9f713b445df7ab"
+"html": "e339f1e22c73c32e",
+"png": "c9a284ae199c60d0"
 },
 "scatter_interval_width_hours": {
-"html": "f4b621b49113be57",
-"png": "9abcafb755cce160"
+"html": "bb95036afb4587d8",
+"png": "97c6c24040e15d4b"
 },
 "scatter_locality_footage_vs_population": {
-"html": "520c3d9e601b7fd8",
-"png": "c113c3d0e500fc97"
+"html": "2e25c14b641332a1",
+"png": "dc712d8a6c3b9fff"
 },
 "scatter_locality_pedestrians_vs_population": {
-"html": "514e3573246d6cd4",
-"png": "df125cda1e9e40c5"
+"html": "dd52d27bdcd20efc",
+"png": "03121bd64e4117a8"
 },
 "scatter_pedestrians_population": {
-"html": "e4a10ad3bbff6626",
-"png": "f2e519de5ba7e293"
+"html": "30992f4c1b434281",
+"png": "8d9e11555e83562d"
 },
 "scatter_population_footage": {
-"html": "859465b8e579a1f4",
-"png": "a22c64f51f256da6"
+"html": "07cf89c83a8ec480",
+"png": "9eb79d8546689fe4"
 },
 "scatter_traffic_index_footage": {
-"html": "a489f69543e8dbdb",
-"png": "71df4394ee963ff4"
+"html": "4abc9d3afc4bf380",
+"png": "0a029c51064a365c"
 },
 "scatter_walkable_car_dominated": {
-"html": "d6a032c15fec4c05",
-"png": "79aa90db8b13b383"
+"html": "0804c885e9f51a07",
+"png": "dfb5da9a6b191c6f"
 },
 "spikes_footage_jpn": {
-"html": "c2bf999c5c44b169",
-"png": "11e5e9a6412acf88"
+"html": "173b3dba1b295c1c",
+"png": "db0dda05bb44d700"
 },
 "spikes_footage_rus": {
-"html": "945ae685dbaec991",
-"png": "8972395e0b6eaeea"
+"html": "70eb84b1c66170a8",
+"png": "1d851a658157d316"
 },
 "spikes_footage_usa": {
-"html": "c4ad7db544fc352f",
-"png": "afe490fba30f9b77"
+"html": "03842f9b9d8fc4ac",
+"png": "758b252f56047e7e"
 },
 "treemap_footage": {
-"html": "08d8c1458563e13a",
-"png": "d166bcd0e357023f"
+"html": "ce7ba8da6e8343bc",
+"png": "41e68162a8a8b214"
 },
 "waffle_road_user_mix": {
-"html": "6c243930ac818ba2",
-"png": "f270bb74af0ede47"
+"html": "6498f7208ceadf09",
+"png": "4506a0b66e75ea14"
 },
 "world_map_locality_footage": {
-"html": "c84ae5640540c5c2",
-"png": "55c70770b3ececf6"
+"html": "6e11f2b92f9d191e",
+"png": "ed12e4d4da1c81e4"
 }
 }
