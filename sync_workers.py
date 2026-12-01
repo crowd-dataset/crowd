@@ -244,7 +244,11 @@ def running_copies(host, name, plan):
     r = subprocess.run(['rsync', '-a', '--remove-source-files', '--files-from=-',
                         f'{alias}:{rem}/_output/proposals/{name}/{ps.LOCAL_VIDEOS}/', folder + '/'],
                        input='\n'.join(want), text=True, capture_output=True, check=False)
-    if r.returncode not in (0, 23, 24):  # 23: some not there (no copy kept)
+    # 23: some not there (no copy kept); no folder there at all is none kept either: rsync's code 3 (macOS: "chdir")
+    # had stopped every sync of four workers since 2026-11-23, so channels they had finished stayed "still being
+    # processed" in the hub (user, 2026-12-01)
+    missing = 'No such file or directory' in r.stderr and re.search(r'change_dir|chdir', r.stderr)
+    if r.returncode not in (0, 23, 24) and not missing:
         raise subprocess.CalledProcessError(r.returncode, r.args, r.stdout, r.stderr)
     for f in want:
         if os.path.exists(path := os.path.join(folder, f)):
@@ -287,7 +291,10 @@ def sync(host):
         plan = json.loads(ssh(host, f'cat {rem}/_output/proposals/{name}/plan.json 2>/dev/null || echo "[]"'))
         added = merge_plan(name, plan)
         if c.get('status') == 'processing':
-            running_copies(host, name, plan)
+            try:  # the copies are a convenience: never a reason to leave the worker's other channels unsynced
+                running_copies(host, name, plan)
+            except subprocess.CalledProcessError as e:
+                print(f'{host}: {name}: copies of its running batch not moved ({(e.stderr or "").strip()[-200:]})')
         mine_plan = os.path.join(rc.ROOT, name, 'plan.json')
         local = json.load(open(mine_plan)) if os.path.exists(mine_plan) else []
         # the whole channel rejected in review here: the worker stops it too
