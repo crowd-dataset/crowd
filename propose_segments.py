@@ -6616,7 +6616,8 @@ ROAD = re.compile(r'\b(?:blvd|boulevard|st|street|ave|avenue|rd|road|dr|drive|fw
                   r'junction|exit|interchange|ramp|route|loop|line|'
                   # Japanese for avenue and road: "Wakamiya Oji" is no town of Oji (-VqR0H2f-JY)
                   r'oji|ōji|dori|dōri|kaido|kaidō)\b', re.I)
-CHAPTER_PREFIX = re.compile(r'^(?:start(?:ing)? (?:in|at|from)|entering|arriv(?:e|ing|al) (?:in|at)|welcome to|'
+CHAPTER_PREFIX = re.compile(r'^(?:start(?:ing)? (?:in|at|from)|finish(?:ing)? (?:in|at)|end(?:ing)? (?:in|at)|'
+                            r'entering|arriv(?:e|ing|al) (?:in|at)|welcome to|'
                             r'(?:driving|heading|going|cruising) (?:to|into|through|in|around)|'
                             r'leaving|into|in|to|from|downtown)\s+', re.I)
 
@@ -6656,13 +6657,15 @@ def chapter_localities(chapters, df, near_home=None, near=None, km=150, first=No
     not Kanazawa, Ishikawa). first: the locality of the chapters before the first named one (the title's).
     open_road: a drive between towns, whose OPEN_ROAD_CHAPTER stretches have no locality."""
     locs = []
-    for _, name in chapters:
+    for start, name in chapters:
         if open_road and OPEN_ROAD_CHAPTER.match(CHAPTER_PREFIX.sub('', name.strip(' .!-'))):
             locs.append('open road')
             continue
         if ROAD.search(name):
             locs.append(None)
             continue
+        if isinstance(near_home, ChapterTowns):  # (it looks each up near the one before, by the time between)
+            near_home.when = start
         loc = _title_locality(name, df, exact_case=True, word_needs_state=True)
         if not loc and (plain := plain_place(CHAPTER_PREFIX.sub('', name.strip(' .!-')))) != name:
             loc = _title_locality(plain, df, exact_case=True, word_needs_state=True)
@@ -6684,6 +6687,8 @@ def chapter_localities(chapters, df, near_home=None, near=None, km=150, first=No
             loc = [r['locality'], r['state'] if isinstance(r['state'], str) else None, r['country']]
             if near and (at := _locality_anchor(loc, df)) and _km(near[0], near[1], at[3], at[4]) > km:
                 loc = None
+        if loc and isinstance(near_home, ChapterTowns) and not near_home.passes(loc):  # Sale, England on the way
+            loc = None  # from Sydney to Melbourne (it then looks the name up near the drive)
         # ... also with its state or country after a comma ("Medina, Texas": ODe2OYlGuP4; user, 2026-10-24)
         place = re.sub(r",\s*[A-Z][\w'.-]*(?: [A-Z][\w'.-]*){0,2}$", '', place)
         # ... and of two towns side by side the first, else the second: "Gampel / Steg", "Leuk/Susten" (Bs8KDqeeSEE;
@@ -7053,6 +7058,9 @@ def place_phrases(text, limit=4):
         return m.group(0) if street else {'Mt': 'Mount ', 'Ft': 'Fort ', 'St': 'Saint '}[m.group(1)]
     text = re.sub(r"\b(Mt|Ft|St)\.?\s+(?=[A-Z])", saint, text)
     phrases, run, before = [], [], ''
+    # Vietnamese names are of syllables, many of two letters: "Xã An Thủy" ("An Thuy Commune") was looked up as "Thuy
+    # Commune", found as Vĩnh Thủy 760 km away, and "Ba Tri" as "Tri" (qG9Q7HKoKAE; user, 2026-12-01)
+    syllables = bool(re.search('[\u1ea0-\u1ef9đĐơƠưƯ]', written or ''))
     # a hyphen inside a word only ("Wilkes-Barre"): "Brooklyn Downtown- 15 mins" names Brooklyn (pj_63OC2rSM)
     for token in re.findall(r"[^\W\d_](?:[\w'’]|-(?=\w))*|[^\w\s]+|\d\w*", text) + ['.']:
         word = token.lower()
@@ -7072,7 +7080,8 @@ def place_phrases(text, limit=4):
         # a two-letter word that joins nothing ends a name: "Orosi,Ca Cutler,Ca" names Orosi and Cutler
         # ... but within a country's name: "Pretoria South Africa" is Pretoria (BdBy8VdJzjM)
         country = run and word in CONTINENTS and _name_key(f'{run[-1]} {token}') in _country_keys()
-        if (token[:1].isupper() and (word not in NOT_PLACE or country) and (len(token) > 2 or word in PLACE_JOINERS)
+        if (token[:1].isupper() and (word not in NOT_PLACE or country)
+                and (len(token) > 2 or word in PLACE_JOINERS or syllables and len(token) == 2)
                 or run and word in PLACE_JOINERS):
             run.append(token)
             continue
@@ -7125,6 +7134,10 @@ def place_phrases(text, limit=4):
                    and set(x.lower().split()[1:-1]) & NOT_PLACE <= SIGHT_INNER]
     # (a sea's name is no place: "Beautiful Spring Drive Along the Mediterranean" was the Mediterranean
     # Civilizations Museum in Antalya: At7MojYCb0I)
+    # ... and the word the translation puts after a Vietnamese name for its unit ("Thị Trấn Ba Tri" is "Ba Tri Town",
+    # which OpenStreetMap does not know: Ba Tri; qG9Q7HKoKAE)
+    if syllables:
+        phrases = [re.sub(r'(?<=\w) (?:Town|Commune|Ward|Township)$', '', p) for p in phrases]
     unique = list(dict.fromkeys(p for p in phrases if len(p.split()) <= 5 and not SEA_NAME.fullmatch(p)))
     out = list(dict.fromkeys(with_state + sorted(unique, key=lambda p: -len(p.split())) + tagged))[:limit]
     # ... but a town's one-word name the translation renamed is looked for as written: the town of Lipsko in
@@ -7360,6 +7373,11 @@ QUALIFIED = re.compile(r'(?:\s+(?:na|nad|pod|pri|am|an der|an den|im|bei|ob der|
                        r'|-(?:sur|sous|lès|en|upon|on)-)\S.*$')
 
 
+# OpenStreetMap names Vietnam's communes, wards and townships (xã, phường, thị trấn) "Vĩnh Thủy Commune": the place
+# is Vĩnh Thủy (qG9Q7HKoKAE; user, 2026-12-01: "don't suggest names like that")
+VN_UNIT = re.compile(r'(?<=\w) (?:Commune|Ward|Township)$')
+
+
 @_remembered
 def _osm_place(phrase, country_codes, near=None, reach_km=None, home=None):
     """(town, region, country code, region code, lat, lon) of an OpenStreetMap feature called phrase in those
@@ -7497,6 +7515,8 @@ def _osm_place(phrase, country_codes, near=None, reach_km=None, home=None):
         town = bare
     if town and _country_code(a) == 'CY':  # ... and its villages "Kouklia Community" (as _osm_reverse)
         town = re.sub(r'(?<=\w) (?:Community|Municipality)$', '', town)
+    if town and _country_code(a) == 'VN':  # ... and Vietnam's communes, wards and townships (VN_UNIT)
+        town = VN_UNIT.sub('', town)
     if town and re.search(r'\b(?:County|Municipality|Municipal Unit|Province|Region|Prefecture|Oblast|Län|Division)$'
                           r'|^(?:Province|Region|County|Prefecture|(?:District |Regional )?Municipality'
                           r'|Municipal Unit) of\b', town):
@@ -8426,6 +8446,8 @@ def _osm_reverse(lat, lon):
         # user, 2026-11-07): the place is Empa
         if _country_code(a) == 'CY':
             town = re.sub(r'(?<=\w) (?:Community|Municipality)$', '', town)
+        if _country_code(a) == 'VN':  # ... and Vietnam's "Vĩnh Thủy Commune": Vĩnh Thủy (VN_UNIT)
+            town = VN_UNIT.sub('', town)
     return (town, a.get('state'), _country_code(a), _region_code(a), kind) if a else None
 
 
@@ -9925,6 +9947,29 @@ def chapter_legs(chapters):
     return legs
 
 
+# a chapter naming a road, a bridge, a junction or a part of town names no place a drive passes: chapters of a city
+# drive ("Si Phraya Road", "Crossing Pasajul Ciurel Overpass", "Ovacık Area", "Route Map & Intro")
+CHAPTER_NOT_STOP = re.compile(r"(?i)\b(?:intro|route|map|road|rd|street|str|st|strada|avenue|ave|blvd|boulevard"
+                              r"|bulevardul|dr|drive|ln|lane|way|hwy|highway|expressway|motorway|freeway|ring|bridge"
+                              r"|flyover|overpass|u-turn|junction|jct|roundabout|crossing|navigating|traversing"
+                              r"|driving|toward|towards|direction|area|district|neighbou?rhood|downtown|centre|center"
+                              r"|soi|calea|drumul|prelungirea|ul|kaminda|streets|mall|stadium|gate|mrt|station|hotel"
+                              r"|\w*(?:weg|straat|stra(?:ss|ß)e|gasse|ulica|caddesi|sokak))\b|\b[A-Z]{1,3}\s?\d+\b")
+
+
+def chapter_place(name):
+    """The place a chapter names, as a town is written ("Stanwell Park", "Kućište"), else None: a chapter of ordinary
+    words ("Lunch break", "view to Korčula"), of a road or a bridge ("Sea Cliff Bridge", CHAPTER_NOT_STOP) or of a leg
+    ("A to B") names none."""
+    name = CHAPTER_PREFIX.sub('', str(name).strip()).strip(' .!')
+    name = re.sub(r'\s*\([^)]*\)', '', name).strip()
+    if DASH_PLACE.fullmatch(name) and len(name) > 3 and not re.search(r'\s+(?:to|→|->|–|—|-)\s+', name) \
+            and not CHAPTER_NOT_STOP.search(name) and not LEG_ROAD.search(name) \
+            and not all(ordinary(w) for w in re.split(r"[\s'’-]+", name.lower()) if w):
+        return name
+    return None
+
+
 def _leg_point(name, codes, near=None, reach_km=LEG_KM):
     """(lat, lon) of a chapter leg's place: the place OpenStreetMap finds by its name (without a car park or station
     after it: "Nant Peris Park & Ride"), within reach_km of near when given, else the feature of the name nearest
@@ -10854,11 +10899,61 @@ def _end_or_town(name, ends, around, df):
     return _route_end(name, ends) or town_near(name, around, df)
 
 
-def town_near(name, home, df=None):
-    """[locality, state, country] of the town a place of that name near the channel's home is: itself, or for
-    a neighbourhood the city it is part of (Echo Park is Los Angeles). A small town not in the mapping (df) next
+CHAPTER_STOP_KM = 150  # ... at least this far: a chapter's time is the video's, of an edited drive (uAwnvc-GHZY:
+# Narooma to Eden, 95 km, in 30 min)
+
+
+class ChapterTowns:
+    """For chapter_localities, outside TOWN_SIGN_COUNTRIES: the town a chapter that is just a place name
+    (chapter_place) is, looked up near the last one found, from the video's town (or start) on, farther the longer
+    the drive since (LEG_KMH, at least CHAPTER_STOP_KM), and only a town of that very name: a sight or a junction
+    near one is none (zvCKHw9rKPg's "Awaza Junction"). A chapter ending in a drive's end names it ("Finish at Glen
+    Waverley Melbourne"). y_BHQC-sXCg: Lovište, Viganj, Kućište, Orebić; uAwnvc-GHZY: Sydney to Melbourne by
+    Stanwell Park, Wollongong, ..., Sale (user, 2026-12-01: "chapter names show localities", "towns on the way are
+    chapter names"). when: the start of the chapter asked about, which chapter_localities sets."""
+
+    def __init__(self, ends, around, df):
+        self.ends, self.around, self.df = list(ends), tuple(around), df
+        self.when = self.since = 0
+        # a place within the video's own town is part of it: the barangays of a drive in Cotabato ("Tamontaka to
+        # Downtown"; DiRrfFcWyYQ, reviewed as Cotabato), its "Cotabato City"
+        row = add_video.get_existing_locality_row(df, *around[:3])[1]
+        pop = pd.to_numeric((row or {}).get('population_locality'), errors='coerce')
+        self.home, self.reach = tuple(around), _town_km(float(pop)) if pd.notna(pop) and pop > 0 else 2
+
+    def _km(self):
+        return int(min(LEG_KMH * 3, max(CHAPTER_STOP_KM, (self.when - self.since) / 3600 * LEG_KMH)))
+
+    def passes(self, loc):
+        """Whether a mapping locality a chapter names is on the way (an end of the drive always): then the next
+        is looked up near it."""
+        if (at := _locality_anchor(loc, self.df)) is None or pd.isna(at[3]):
+            return True
+        if any(_name_key(e[0]) == _name_key(loc[0]) and e[2] == loc[2] for e in self.ends) \
+                or _km(self.around[3], self.around[4], at[3], at[4]) <= self._km():
+            self.around, self.since = (*self.around[:3], at[3], at[4]), self.when
+            return True
+        return False
+
+    def __call__(self, name):
+        if end := next((list(e) for e in self.ends if re.search(rf'(?<!\w){re.escape(e[0])}$', name.strip(), re.I)),
+                       None):
+            return end
+        if not (place := chapter_place(name)):
+            return None
+        km = self._km()
+        if not (hit := _town_near(place, self.around, km, True)) or _name_key(hit[0]) != _name_key(place):
+            return None
+        loc = town_near(place, self.around, self.df, km, True)
+        self.around, self.since = (*self.around[:3], hit[1], hit[2]), self.when
+        return list(self.home[:3]) if _km(*self.home[3:5], hit[1], hit[2]) <= self.reach else loc
+
+
+def town_near(name, home, df=None, km=60, bare=False):
+    """[locality, state, country] of the town a place of that name near the channel's home (within km) is: itself,
+    or for a neighbourhood the city it is part of (Echo Park is Los Angeles). A small town not in the mapping (df) next
     to a big city counts as that city, as for titles (Beverly Hills is Los Angeles: _metro_city)."""
-    hit = _town_near(name, home)
+    hit = _town_near(name, home) if km == 60 and not bare else _town_near(name, home, km, bare)
     if not hit:
         return None
     town, lat, lon, osm_state = (*hit, None)[:4]  # results remembered before the state came as (town, lat, lon)
@@ -10902,18 +10997,22 @@ def _mapping_state(osm_state, rows, country):
 
 
 @_remembered
-def _town_near(name, home):
-    """(town, lat, lon) of a place of that name near home: OpenStreetMap tells a town from a neighbourhood (and
-    gives the city it is part of); GeoNames calls both a section of a populated place."""
+def _town_near(name, home, km=60, bare=False):
+    """(town, lat, lon) of a place of that name near home (within km): OpenStreetMap tells a town from a
+    neighbourhood (and gives the city it is part of); GeoNames calls both a section of a populated place. bare: a
+    suburb in no city is a town of its own (country towns in Australia: Stanwell Park, Cann River)."""
+    d = max(1, km / 100)  # degrees around home to search in
     r = _nominatim('geocode', f'{name}, {home[2]}', featuretype='settlement', addressdetails=True, language='en',
-                   timeout=15, viewbox=[(home[3] - 1, home[4] - 1), (home[3] + 1, home[4] + 1)], bounded=True)
-    if r is None or _km(home[3], home[4], r.latitude, r.longitude) > 60:
+                   timeout=15, viewbox=[(home[3] - d, home[4] - d), (home[3] + d, home[4] + d)], bounded=True)
+    if r is None or _km(home[3], home[4], r.latitude, r.longitude) > km:
         return None
     address = r.raw.get('address', {})
     if _osm_type(r.raw) in ('city', 'town', 'village', 'municipality'):
         town = name
     else:
         town = _osm_names(address.get('city') or address.get('town') or address.get('village'))[0]
+        if bare and not town and _osm_type(r.raw) in ('suburb', 'city_district', 'quarter', 'hamlet', 'locality'):
+            town = name
     # "Kamakura-shi" is Kamakura: a Japanese city's, ward's or town's suffix is no part of its name
     town = re.sub(r'-(?:shi|ku|cho|chō|machi|mura|gun)$', '', town or '') or None
     return (town, r.latitude, r.longitude, address.get('state') or address.get('province')) if town else None
@@ -11988,6 +12087,13 @@ def process_channel(url, country, out_dir, pause_s=15, limit=None, download=True
                     (h := _osm_place(base[0], (_iso2(base[2]),))) and h[4] is not None and (*base[:3], h[4], h[5]))) \
                     and a0[3] is not None:
                 near_town = partial(_end_or_town, ends=named_ends, around=(*base[:3], a0[3], a0[4]), df=df)
+            # ... elsewhere, when at least two chapters are just place names, those towns (ChapterTowns; user,
+            # 2026-12-01: "it happens quite often that offered video does [not] take into account chapter names")
+            elif base and sum(bool(chapter_place(n)) for _, n in video_chapters(metas[p['video']])) >= 2 \
+                    and (a0 := _locality_anchor(base, df) or (
+                        (h := _osm_place(base[0], (_iso2(base[2]),))) and h[4] is not None
+                        and (*base[:3], h[4], h[5]))) and a0[3] is not None:
+                near_town = ChapterTowns(named_ends, (*base[:3], a0[3], a0[4]), df)
             stretches = chapter_localities(video_chapters(metas[p['video']]), df[reach], near_town,
                                            near=at[3:5] if at else None, first=start or titled, open_road=bool(ends))
             if signs_from and len(stretches) < 2:
@@ -13282,6 +13388,16 @@ async function saveLocality(el) {
   const add = document.querySelector(
     `button.newseg[data-video="${box.dataset.video}"][data-entry="${box.dataset.entry}"]:not([data-new-locality])`);
   if (add) add.textContent = `+ new segment in ${locality}`;
+  // ... and it gets "+ new segment in a new locality" beside it, which the page draws only for a group that had a
+  // locality when it was loaded: a group added with + add a locality had none (user, 2026-12-01)
+  if (add && !add.parentNode.querySelector('button[data-new-locality]')) {
+    const more = add.cloneNode(false);
+    more.dataset.newLocality = '1';
+    more.title = 'the same, under a new locality group whose locality you then pick';
+    more.textContent = '+ new segment in a new locality';
+    more.onclick = () => newSegment(more);
+    add.after(' ', more);
+  }
   status.textContent = out.new ? 'new locality: created on Apply, with the lookups the add-video form makes'
                                : '✓ in the mapping';
   showMap(box, out.new);
