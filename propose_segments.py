@@ -6989,6 +6989,35 @@ PLACE_JOINERS = {'al', 'el', 'de', 'del', 'la', 'le', 'of', 'the', 'bin', 'bu', 
                  'della', 'delle', 'dello', 'degli', 'dei',
                  # "Weston super Mare" is Weston-super-Mare, not a Weston (dvdR6jSq4FY; user, 2026-11-02)
                  'super', 'upon'}
+# Vietnamese syllables of two letters that start or end a town's name in a title without accents: "Ho Chi Minh 4K
+# Scooter Driving" was "Chi Minh" (qGwQoICAft4; user, 2026-12-01), and so "Ha Noi", "Sa Pa", "Tam Ky", "Phu Ly";
+# not "Ca" (California: "Orosi,Ca Cutler,Ca")
+VN_SHORT = {'ho', 'ha', 'sa', 'pa', 'ba', 'xa', 'ky', 'ly', 'lu', 'na'}
+
+
+def _vn_syllables(tokens):
+    """place_phrases' tokens, with a "|" that ends a run before a VN_SHORT syllable starting a name after longer
+    words ("Vietnam | Ho Chi Minh City", "Rolls-Royce Motor Cars | Ho Chi Minh City"), and the indexes of the VN_SHORT
+    syllables that belong to a name: before a syllable ("Ho Chi", "Sa Pa") or after syllables only ("Tam Ky", "Sa Pa";
+    not "Allentown Pa", "Mountain Top Pa": Pennsylvania), written "Ho" ("HO" too, no state's code; not "KY", "PA") and
+    not said twice ("Ho Ho Ho Christmas", "Ha Ha")."""
+    def syllable(t):
+        return t[:1].isupper() and t.isalpha() and len(t) <= 5
+
+    out, keep = [], set()
+    for i, t in enumerate(tokens):
+        w, prev, nxt = t.lower(), tokens[i - 1] if i else '', tokens[i + 1] if i + 1 < len(tokens) else ''
+        if w in VN_SHORT and (t[1:].islower() or w in ('ho', 'ha')) and w not in (prev.lower(), nxt.lower()):
+            back = list(itertools.takewhile(lambda x: x[:1].isupper() and x.replace('-', '').isalpha(),
+                                            reversed(tokens[:i])))
+            if syllable(nxt):
+                if back and not all(syllable(x) for x in back):
+                    out.append('|')
+                keep.add(len(out))
+            elif back and all(syllable(x) for x in back):
+                keep.add(len(out))
+        out.append(t)
+    return out, keep
 
 
 # "...from A to B in the Bronx, New York (2026)": the place after the last "in" holds the whole drive, when no
@@ -7084,7 +7113,8 @@ def place_phrases(text, limit=4):
     # Commune", found as Vĩnh Thủy 760 km away, and "Ba Tri" as "Tri" (qG9Q7HKoKAE; user, 2026-12-01)
     syllables = bool(re.search('[\u1ea0-\u1ef9đĐơƠưƯ]', written or ''))
     # a hyphen inside a word only ("Wilkes-Barre"): "Brooklyn Downtown- 15 mins" names Brooklyn (pj_63OC2rSM)
-    for token in re.findall(r"[^\W\d_](?:[\w'’]|-(?=\w))*|[^\w\s]+|\d\w*", text) + ['.']:
+    tokens, vn_short = _vn_syllables(re.findall(r"[^\W\d_](?:[\w'’]|-(?=\w))*|[^\w\s]+|\d\w*", text) + ['.'])
+    for i, token in enumerate(tokens):
         word = token.lower()
         if not run:
             start_after = before  # the word before a run: "Downtown Buffalo"
@@ -7103,7 +7133,7 @@ def place_phrases(text, limit=4):
         # ... but within a country's name: "Pretoria South Africa" is Pretoria (BdBy8VdJzjM)
         country = run and word in CONTINENTS and _name_key(f'{run[-1]} {token}') in _country_keys()
         if (token[:1].isupper() and (word not in NOT_PLACE or country)
-                and (len(token) > 2 or word in PLACE_JOINERS or syllables and len(token) == 2)
+                and (len(token) > 2 or word in PLACE_JOINERS or syllables and len(token) == 2 or i in vn_short)
                 or run and word in PLACE_JOINERS):
             run.append(token)
             continue
@@ -11420,10 +11450,26 @@ def one_place_segments(p, sig_path):
     every = not big and all_highway(sig)
     segments, notes = night_from_title(*propose(sig, PARAMS if every else ONE_PLACE_HIGHWAY if highway else ONE_PLACE),
                                        sig, title)
-    p['note'] = re.sub(r'; (?:rural|highway) driving \d+-\d+s', '', p.get('note') or '')
+    p['note'] = re.sub(r'; (?:rural|highway) driving \d+-\d+s(?: \(cut: [^)]*\))?', '', p.get('note') or '')
     if (kept := [n for n in notes if re.fullmatch(r'(?:rural|highway) driving \d+-\d+s', n)]):
         why = 'highway by day nearly all through, no town seen' if every else '10+ min, a highway or road trip title'
         p['note'] = f"{p['note']}; {'; '.join(kept)} (cut: {why})".lstrip('; ')
+    return segments
+
+
+def drive_segments(p, sig_path):
+    """The segments of a proposal p that its chapters split among towns, proposed again from its signals with the
+    rural and highway cuts (PARAMS; CLIP's town scenes keep a town's streets): the road between two towns is in
+    neither (user, 2026-12-02: "when chapter is used to offer locality, end times are often not correct and stretches
+    of driving on roads between cities are counted towards the locality drive"; one_place_segments had left them
+    out, as for a video in one town). On reviewed chapter splits these ends came near the reviewer's: y_BHQC-sXCg's
+    Viganj approved 801-1273 s, cut 886-1409 s; UAEPiT-5g4o's Castellane 3252-3328 s, cut 3289-3328 s."""
+    title = p.get('title') or ''
+    sig = load_signals(sig_path, title)
+    segments, notes = night_from_title(*propose(sig, PARAMS), sig, title)
+    p['note'] = re.sub(r'; (?:rural|highway) driving \d+-\d+s(?: \(cut: [^)]*\))?', '', p.get('note') or '')
+    if (kept := [n for n in notes if re.fullmatch(r'(?:rural|highway) driving \d+-\d+s', n)]):
+        p['note'] = f"{p['note']}; {'; '.join(kept)} (cut: the road between the chapters' towns)".lstrip('; ')
     return segments
 
 
@@ -12169,6 +12215,10 @@ def process_channel(url, country, out_dir, pause_s=15, limit=None, download=True
                     e['locality'], e['guessed'] = stretches[0][2], True
                     p['note'] = f"{p['note']}; locality {stretches[0][2][0]} from the chapters".lstrip('; ')
                 continue
+            sig_path = os.path.join(out_dir, f"{p['video']}_signals.npz")
+            if os.path.exists(sig_path) and not e.get('gps') \
+                    and not any(s.get('decision') or s.get('applied') for s in e['segments']):
+                e['segments'] = drive_segments(p, sig_path)
             p['entries'] = [{**x, 'chapters': True} for x in split_by_stretches(e['segments'], stretches)]
             p['note'] = (f"{p['note']}; localities from the chapters: "
                          + ', '.join(_stretch_label(a, loc) for a, _, loc in stretches)).lstrip('; ')
@@ -12546,6 +12596,27 @@ LOCALITY_FIELDS = ('lat', 'lon', 'gmp', 'population_locality', 'population_count
                    'continent', 'locality_aka', 'literacy_rate', 'avg_height', 'med_age', 'gini', 'traffic_index')
 
 
+SAME_PLACE_KM = 30  # a mapping row of a locality's name in another state this near is that locality
+
+
+def same_state(a, b):
+    """Whether two states written for one locality may be the same: either unknown, the same name, a US state and
+    its code ("MD", "Maryland"), or one an abbreviation of the other ("QUE" Quezon, "KDH" Kedah, "NE" Nueva
+    Esparta); not "MD" and "OR"."""
+    if not a or not b:
+        return True
+    codes = add_video.US_STATE_CODES
+    ka, kb = (codes.get(k, k).lower() for k in (_name_key(a), _name_key(b)))
+    if ka == kb:
+        return True
+    short, full = sorted((ka, kb), key=len)
+    if ' ' in short or len(short) > 4 or len(short) == len(full):
+        return False
+    rest = iter(full.replace(' ', ''))
+    return (full.replace(' ', '').startswith(short) or ''.join(w[0] for w in full.split()) == short
+            or short[0] == full[0] and all(c in rest for c in short))
+
+
 def apply_segments(video_id, locality, state, country, segments, vehicle_type, upload_date, channel_id, near=None,
                    at=None):
     """Add reviewed segments to a locality through the add-video form's own submit path, so its overlap and
@@ -12560,7 +12631,24 @@ def apply_segments(video_id, locality, state, country, segments, vehicle_type, u
             df = add_video.load_csv(add_video.FILE_PATH)
             key, there = _name_key(locality), df[df['country'] == country]
             hit = next((r for r in there.itertuples() if key in {_name_key(n) for n in
-                        [r.locality] + add_video._parse_flat_list_cell(r.locality_aka)}), None)
+                        [r.locality] + add_video._parse_flat_list_cell(r.locality_aka)}
+                        and same_state(state, None if pd.isna(r.state) else r.state)), None)
+            # ... but not a namesake in another state: Elkton, Maryland went onto Elkton, Oregon (7OvvVSiXVHI), Medina,
+            # Texas onto Medina, Ohio (user, 2026-12-02: "states of localities in title"); a state the mapping writes
+            # otherwise ("Hokkaidō", "Quezon" for "QUE") is the same, and so is a row where the lookup puts the place
+            if hit is None and state:
+                hit = next((r for r in there.itertuples() if key in {_name_key(n) for n in
+                            [r.locality] + add_video._parse_flat_list_cell(r.locality_aka)}), None)
+                if hit is not None:
+                    new_row = add_video.new_locality_row(locality, state, country, osm_aka(locality, country),
+                                                         near=near, at=at)
+                    if new_row['lat'] is not None and new_row['lon'] is not None \
+                            and _km(new_row['lat'], new_row['lon'], hit.lat, hit.lon) <= SAME_PLACE_KM:
+                        new_row = None
+                    else:
+                        hit = None
+                        if new_row['lat'] is None or new_row['lon'] is None:
+                            new_row = None  # (made again below, which says so)
             if hit is not None:
                 locality, state = hit.locality, None if pd.isna(hit.state) else hit.state
                 _, row = add_video.get_existing_locality_row(df, locality, state, country)
