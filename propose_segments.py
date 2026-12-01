@@ -5371,7 +5371,8 @@ EXCLUDE_TITLE = re.compile(r'walking tour|walk tour|city walk|time[- ]?lapse|hyp
 # Horizon 6"). Of 79 reviewed or ruled-out videos it names, none was approved
 GAMES = (r"(?:Forza(?: Horizon| Motorsport)|The Crew(?: Motorfest| 2)|(?:Euro|American) Truck Simulator|BeamNG"
          r"|Assetto Corsa|Gran Turismo \d|Test Drive Unlimited|Need for Speed|Grand Theft Auto|GTA ?(?:V|IV|VI|5|6)"
-         r"|Cyberpunk 2077|Microsoft Flight Simulator|SnowRunner|My Summer Car)\b")
+         r"|Cyberpunk 2077|Microsoft Flight Simulator|SnowRunner|My Summer Car|World of (?:Tanks|Warships)"
+         r"|War Thunder)\b")
 # ... and "ATS 1.61", "ATS Hauls #31", "ETS2 Mods" in the title, or "in The Crew" with its capitals (b4Aan_4h9Bg,
 # r0ctADVtAVY; "the crew" is also people), or a sim rig listed ("GPU: ...", "Steering Wheel: Thrustmaster T300":
 # DRfsc19XqFI and 2 more unwindingrides clips naming no game; user, 2026-11-03). None of these matches a mapped video
@@ -5380,6 +5381,10 @@ GAME_TITLE = re.compile(rf"(?<![#\w]){GAMES}|(?-i:\b(?:ATS|ETS ?2)\b)\s*(?:v?\d\
                         re.IGNORECASE)
 GAME_TEXT = re.compile(rf"(?<![#\w])(?<!real )game ?play\b|^\W*Game:|\b(?:in|of|playing|play)\s+(?:{GAMES}"
                        r"|(?-i:The Crew)\b)", re.IGNORECASE | re.MULTILINE)
+# ... and a game's replay site linked in the description: vladukd's "master 430у", a World of Tanks battle in tank
+# Object 430U, its description a link to wotreplays (RLpJXRoJZl8; user, 2026-12-01: "gaming video")
+GAME_LINK = re.compile(r"\b(?:wotreplays\.\w+|replays\.wargaming\.net|tanks\.gg|wowsreplays\.com"
+                       r"|thunderskill\.com)\b", re.IGNORECASE)
 GAME_RIG = re.compile(r"^\W*(?:GPU|Graphics card|Steering wheel|Shifter|Pedals)\s*:"
                       r"|\b(?:Thrustmaster|Fanatec|Logitech G(?:29|92[03])|Moza R\d+|Simagic|Sim Master)\b",
                       re.IGNORECASE | re.MULTILINE)
@@ -5917,7 +5922,7 @@ def exclusion_reason(meta):
     if CAMERA_COMPARE.search(title) and DASHCAM_WORD.search(title):
         return 'a comparison of cameras (two pictures shown together, side by side or one above the other)'
     hit = (GAME_TITLE.search(title) or GAME_TEXT.search(f"{title}\n{meta.get('description') or ''}")
-           or GAME_RIG.search(meta.get('description') or ''))
+           or GAME_RIG.search(meta.get('description') or '') or GAME_LINK.search(meta.get('description') or ''))
     if hit and not re.search(r'\breal\b', title, re.IGNORECASE):
         return f"a computer game (mentions '{hit.group(0).strip()}')"
     hit = NOT_DRIVING_TITLE.search(title)
@@ -6135,6 +6140,16 @@ BIKE_DESC = re.compile(r"\b(?:met de fiets|op de fiets|fietst\w*|mit dem (?:fahr
                        r"|de bicicleta|na kole|на велосипеде)\b", re.IGNORECASE)
 
 
+# ... or an electric scooter in another language: "На самокате по Москве" ("by scooter around Moscow") under
+# photoplaneta's "Рогожская Слобода, Таганка, Дворы" (GOTdtGG1wug, proposed as a car from the channel's history; user,
+# 2026-12-01: "scooter in description"); English "scooter" in descriptions is mostly someone else's (Darwin dash cams
+# listing an "Electric Scooter" were cars: 7 of 7), as with BIKE_DESC
+SCOOTER_DESC = re.compile(r"(?:на|по) (?:электро)?самокат\w*|электросамокат\w*|\b(?:mit dem |auf dem )?e-?roller\b"
+                          r"|\belektroroller\w*|\ben trottinette\b|\ben patinete\b|\bin monopattino\b"
+                          r"|\bna hulajnodze\b|\bna koloběžce\b|\bpå elsparkcykel\b|\bsähköpotkulaudalla\b",
+                          re.IGNORECASE)
+
+
 # ... or a description naming a double-decker or a sightseeing bus, the title naming no vehicle and no drive:
 # jasonsstamp8753's "上海都市旅游一号线" ("Shanghai city tour line 1": "上海双层都市观光", a double-decker sightseeing
 # bus; oDtxZq6M6Lc, proposed as a car from the channel's history; user, 2026-11-15). Of 17 reviewed such videos 16 were
@@ -6190,10 +6205,17 @@ def title_states(title):
              # user, 2026-11-04); not "Drive" or "Road", which may be a drive there ("Hawaii Drive", "Utah Road Trip")
              if re.search(rf'\b{re.escape(name)}\b(?! City)(?!,? ?D\.? ?C\b)(?!\s+{STATE_STREET}\b)'
                           + (r'(?= State)' if name == 'new york' else ''), title, re.I)}
+    # (in Vietnamese only after a comma: "TX Phú Thọ" is thị xã, the town of Phú Thọ, not Texas; 4DOcMqYMRXM)
+    vietnamese = bool(re.search('[\u1ea0-\u1ef9đĐơƠưƯ]', title))
     if sum(c.isupper() for c in title) <= 0.6 * sum(c.isalpha() for c in title):
         found |= {m.group(2) for m in re.finditer(r'(,\s*)?\b([A-Z]{2})\b', title)
-                  if m.group(2) in codes and (m.group(1) or m.group(2) not in WORD_STATE_CODES)}
+                  if m.group(2) in codes and (m.group(1) or m.group(2) not in WORD_STATE_CODES and not vietnamese)}
     return found
+
+
+# a place called a town in a title: "Phu Tho town", "TX Phú Thọ" (thị xã), "TP Lào Cai" (thành phố); see
+# place_localities
+SEAT_WORD = re.compile(r"(?-i:\b(?:TX|TP|Tx|Tp)\b)|\b(?:thị xã|thành phố|thị trấn|town|city)\b", re.IGNORECASE)
 
 
 def title_places(title, df, home):
@@ -6207,7 +6229,7 @@ def title_places(title, df, home):
     if home and any(c != home[2] for c in title_countries(title)):
         home = None
     if not states:
-        return _not_near(place_localities(phrases, df, home), title, df)
+        return _not_near(place_localities(phrases, df, home, seat=bool(SEAT_WORD.search(title or ''))), title, df)
     names = {code: name.title() for name, code in add_video.US_STATE_CODES.items() if len(name) > 2}
     if len(states) == 1:
         state = names.get(next(iter(states)))
@@ -7136,8 +7158,10 @@ def place_phrases(text, limit=4):
     # Civilizations Museum in Antalya: At7MojYCb0I)
     # ... and the word the translation puts after a Vietnamese name for its unit ("Thị Trấn Ba Tri" is "Ba Tri Town",
     # which OpenStreetMap does not know: Ba Tri; qG9Q7HKoKAE)
+    # ... and the abbreviation before it: "TX Phú Thọ" is thị xã (the town of) Phú Thọ (4DOcMqYMRXM; user, 2026-12-01)
     if syllables:
-        phrases = [re.sub(r'(?<=\w) (?:Town|Commune|Ward|Township)$', '', p) for p in phrases]
+        phrases = [re.sub(r'^(?:TX|TP|TT|Tx|Tp|Tt)\.?\s+(?=\S)', '',
+                          re.sub(r'(?<=\w) (?:Town|Commune|Ward|Township)$', '', p)) for p in phrases]
     unique = list(dict.fromkeys(p for p in phrases if len(p.split()) <= 5 and not SEA_NAME.fullmatch(p)))
     out = list(dict.fromkeys(with_state + sorted(unique, key=lambda p: -len(p.split())) + tagged))[:limit]
     # ... but a town's one-word name the translation renamed is looked for as written: the town of Lipsko in
@@ -7483,7 +7507,10 @@ def _osm_place(phrase, country_codes, near=None, reach_km=None, home=None):
     # ... and so is a town or city: "Clay Cross, Derbyshire" is Clay Cross, not the district of North East
     # Derbyshire OpenStreetMap gives as its city (R78R_Evurd4; user, 2026-10-24)
     # (a parish's boundary too: "Clay Cross CP", a civil parish of type town)
-    elif (r.raw.get('class') in ('place', 'boundary') and _osm_type(r.raw) in ('town', 'city')
+    # ... and Vietnam's former towns, "historic" boundaries since its districts were abolished in 2025: "Phu Tho" was
+    # Gia Áo, a village in it (4DOcMqYMRXM; user, 2026-12-01)
+    elif (r.raw.get('class') in ('place', 'boundary')
+          and (_osm_type(r.raw) in ('town', 'city') or _country_code(a) == 'VN' and _osm_type(r.raw) == 'historic')
           and _name_key(re.sub(r' CP$', '', _osm_name(r.raw))) in (wanted, _name_key(phrase.split(',')[0]))
           # not a state's name: "Smithtown in Suffolk,New York" names the state, not the city (Lbq-Nq1f61E)
           and phrase.split(',')[0].strip().lower() not in add_video.US_STATE_CODES):
@@ -7696,11 +7723,11 @@ MAJOR_PLACE = 0.65  # OpenStreetMap importance of a city known by its name alone
 CITY_AFTER = re.compile(r'(?i)\s+city(?=\s*(?:,|$))')  # "Marivan City": the word after a town's name
 
 
-def place_localities(phrases, df, home=None):
+def place_localities(phrases, df, home=None, seat=False):
     """([locality, state, country], phrase) for each phrase OpenStreetMap finds in df's countries (and near
     home when known): the mapping locality of the town it lies in ("Al Khan Beach" is in Sharjah), else of its
     region when that is a locality ("Jebel Jais" in the Ras Al Khaimah emirate), else that town as a new
-    locality."""
+    locality. seat: the text calls a place a town (SEAT_WORD), so a Vietnamese province's name may be its town."""
     countries = {common.get_iso2_country_code(common.correct_country(c)): c for c in df['country'].dropna().unique()}
     countries.pop(None, None)
     codes = tuple(sorted(countries))
@@ -7864,10 +7891,19 @@ def place_localities(phrases, df, home=None):
     # Tirana were found as mapping towns; "Bran, Brasov" keeps Brasov as Bran's county; only one region, and no phrase
     # that found a town giving no locality: "Driving by Kingston,New York" (CharruaNYC 4qZ4ysfD8Zg; Kingston is also
     # a parish of Jamaica) is no New York City; and only in a country the text names: "ARTA news" is no Arta, Greece
-    for phrase in regions if len(regions) == 1 and only and not found and not spelt and not towns else ():
+    # ... or in Vietnam for a channel at home there when the text calls it a town (seat): its provinces are named after
+    # their towns ("Driving around Phu Tho town (... TX Phú Thọ)" named the province and no town: 4DOcMqYMRXM; user,
+    # 2026-12-01), the same name written with and without accents one region; a former town ("historic" since 2025,
+    # as _osm_place) counts. Not a province named after a drive's places: "Từ Cầu Mỏ Cày 3 Đến Tân Thành Bình, Vĩnh
+    # Long" is in the province of Vĩnh Long, which has taken in Bến Tre and Trà Vinh since 2025 (uGGGSXW--bE)
+    seat_land = only or {code for code, c in countries.items() if seat and code == 'VN' and home and c == home[2]}
+    for phrase in regions if len({_name_key(r) for r in regions}) == 1 and seat_land and not found and not spelt \
+            and not towns else ():
         hit = _osm_place(phrase, codes, (home[3], home[4]) if home else None)
-        if (hit and hit[0] and _name_key(hit[0]) == _name_key(phrase) and hit[7] in ('city', 'town') and usable(hit)
-                and hit[2] in only
+        if (hit and hit[0] and _name_key(hit[0]) == _name_key(phrase) and hit[7] in ('city', 'town', 'historic')
+                # (in the province named, which usable takes for another region: "Phú Thọ Province" is not "Phú Thọ")
+                and (usable(hit) or hit[2] == 'VN' and _name_key(hit[1] or '').startswith(_name_key(phrase)))
+                and hit[2] in seat_land
                 and (loc := _hit_locality(hit, df, countries, named=True))):
             yield loc, phrase
             break
@@ -8662,6 +8698,15 @@ def drive_ends(title, df, home=None, new_ok=False):
                 if (h := _osm_place(f'{name} {sub.code.split("-")[1]}', codes, near, reach)) and h[3] == sub.code:
                     hit = (name, *h[1:])
                     break
+        # ... and an end written without its accents as the mapping writes it with them: "SARANDE - KSAMIL - ...
+        # DRIVING" is the mapping's Sarandë, which OpenStreetMap knows only so or as Saranda (gOwpUsFQKiw; user,
+        # 2026-12-01: "drive between 2 towns in title")
+        bare = re.sub(r',.*', '', phrase).strip()
+        same = () if hit else sorted({x for x in df['locality'].dropna().unique()
+                                      if x != bare and _name_key(x) == _name_key(bare)})
+        for name in same:
+            if (hit := _osm_place(name + phrase[len(bare):], codes, near, reach)):
+                break
         return hit if hit and (not only or hit[2] in only) else None
     a = place(first, near)
     b = place(last, a[4:6] if a else near, 300 if a else None)
@@ -11899,6 +11944,9 @@ def process_channel(url, country, out_dir, pause_s=15, limit=None, download=True
             vt, vehicle_note = title_vt, f'vehicle from the title ({VEHICLE_TYPES[title_vt]})'
         elif vt in NON_MOTOR and DRIVE_TITLE.search(title_text(meta['title'])):
             vt, vehicle_note = 0, f'vehicle from the title (a drive; the channel mostly: {VEHICLE_TYPES[vt]})'
+        elif not DRIVE_TITLE.search(title_text(meta['title'])) \
+                and (scooter := SCOOTER_DESC.search(meta.get('description') or '')):
+            vt, vehicle_note = 6, f'vehicle from the description ({VEHICLE_TYPES[6]}: "{scooter[0]}")'
         elif not DRIVE_TITLE.search(title_text(meta['title'])) \
                 and (bike := BIKE_DESC.search(meta.get('description') or '')):
             vt, vehicle_note = 4, f'vehicle from the description ({VEHICLE_TYPES[4]}: "{bike[0]}")'
