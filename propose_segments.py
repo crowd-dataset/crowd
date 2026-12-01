@@ -10918,8 +10918,14 @@ class ChapterTowns:
         # a place within the video's own town is part of it: the barangays of a drive in Cotabato ("Tamontaka to
         # Downtown"; DiRrfFcWyYQ, reviewed as Cotabato), its "Cotabato City"
         row = add_video.get_existing_locality_row(df, *around[:3])[1]
+        if row is None:  # ... also by another name of it ("Cotabato City": 5kvZiki1R0A)
+            key = _name_key(around[0])
+            row = next((r for r in df[df['country'] == around[2]].to_dict('records') if key in {
+                _name_key(x) for x in add_video._parse_flat_list_cell(r.get('locality_aka'))}), None)
         pop = pd.to_numeric((row or {}).get('population_locality'), errors='coerce')
         self.home, self.reach = tuple(around), _town_km(float(pop)) if pd.notna(pop) and pop > 0 else 2
+        self.regions = {_name_key(x.name) for x in _subdivisions(_iso2(around[2]))} \
+            | {_name_key(x) for x in add_video.US_STATE_CODES}
 
     def _km(self):
         return int(min(LEG_KMH * 3, max(CHAPTER_STOP_KM, (self.when - self.since) / 3600 * LEG_KMH)))
@@ -10941,12 +10947,18 @@ class ChapterTowns:
             return end
         if not (place := chapter_place(name)):
             return None
+        # a state or a country is no town: "Alabama" on a drive from Biloxi (IZkWt0fWvEA), there is an Alabama, NY
+        if _name_key(place) in self.regions or title_countries(place):
+            return None
         km = self._km()
         if not (hit := _town_near(place, self.around, km, True)) or _name_key(hit[0]) != _name_key(place):
             return None
         loc = town_near(place, self.around, self.df, km, True)
         self.around, self.since = (*self.around[:3], hit[1], hit[2]), self.when
-        return list(self.home[:3]) if _km(*self.home[3:5], hit[1], hit[2]) <= self.reach else loc
+        # (also the video's town as written another way: "Puchenii Moșneni" is Puchenii-Moșneni, LDdA8b54Zqs)
+        squash = lambda x: re.sub(r'[\W_]+', '', _name_key(x))  # noqa: E731 (spaces and hyphens aside)
+        same = bool(loc) and squash(loc[0]) == squash(self.home[0])
+        return list(self.home[:3]) if same or _km(*self.home[3:5], hit[1], hit[2]) <= self.reach else loc
 
 
 def town_near(name, home, df=None, km=60, bare=False):
