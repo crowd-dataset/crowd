@@ -4091,6 +4091,10 @@ def opening_texts(video_id, start=1, upto=61, step=None, keep_dir=None):
 SIGN_STEP_S, SIGN_STEP_LONG_S = 0.5, 1.0
 SIGN_OVERLAY_S = 3  # a town's name read this long in a row is text over the video
 SIGN_FUZZY = 0.85  # a word read this alike a town's one-word name (and starting the same) is it: "Trer" is Trier
+# a speed limit read with no other text: a town sign may stand under it, read in no frame of the SIGN_STEP_S grid, so
+# the frames SIGN_DENSE_S around it are read every SIGN_DENSE_STEP_S (TP4rTpAxhRw: "60" at 3:54.5 and 3:55.0, the
+# "Bad Ragaz" under it readable only 3:54.9-3:55.4; user, 2026-12-01: "sign of entering city"); ~8 a video
+SIGN_DENSE_S, SIGN_DENSE_STEP_S = 0.4, 0.1
 
 
 @lru_cache(maxsize=None)
@@ -4117,15 +4121,25 @@ def read_signs(video_id, step=None, duration=None):
             path = next(os.path.join(work_dir, n) for n in os.listdir(work_dir) if n.startswith('v.'))
         subprocess.run(['ffmpeg', '-v', 'error', '-i', path, '-vf', f'fps=1/{step}', '-q:v', '3',
                         os.path.join(work_dir, 's%05d.jpg')], capture_output=True, timeout=4 * 3600)
-        if path.startswith(work_dir):
-            os.remove(path)
         shots = sorted(n for n in os.listdir(work_dir) if n.startswith('s'))
         lines = _ocr_run([os.path.join(work_dir, n) for n in shots])
         if lines is None:
             print('  signs not read: EasyOCR failed', flush=True)
             return None
-        print(f'  signs read in {len(shots)} frames', flush=True)
-        return {k * step: texts for k, texts in enumerate(lines) if texts}
+        read = {k * step: texts for k, texts in enumerate(lines) if texts}
+        n = round(SIGN_DENSE_S / SIGN_DENSE_STEP_S)
+        dense = sorted({round(t + d * SIGN_DENSE_STEP_S, 1) for t, texts in read.items()
+                        if all(SIGN_SPEED.match(x) for x in texts) for d in range(-n, n + 1)}
+                       - {round(t, 1) for t in read})
+        dense = [t for t in dense if t >= 0]
+        for t in dense:
+            subprocess.run(['ffmpeg', '-v', 'error', '-ss', f'{t:.1f}', '-i', path, '-frames:v', '1', '-q:v', '3',
+                            os.path.join(work_dir, f'd{t:09.1f}.jpg')], capture_output=True, timeout=120)
+        dense = [t for t in dense if os.path.exists(os.path.join(work_dir, f'd{t:09.1f}.jpg'))]
+        if dense and (more := _ocr_run([os.path.join(work_dir, f'd{t:09.1f}.jpg') for t in dense])):
+            read.update({t: texts for t, texts in zip(dense, more) if texts})
+        print(f'  signs read in {len(shots)} frames (+{len(dense)} around speed limits)', flush=True)
+        return dict(sorted(read.items()))
     except BotCheck:
         raise
     except (RuntimeError, StopIteration, OSError, subprocess.TimeoutExpired, ValueError) as e:
@@ -10223,8 +10237,12 @@ def town_sign_country(title, country):
 SETTLEMENTS = os.path.join('_output', 'proposals', 'settlements.json')  # OpenStreetMap's places around a point, kept
 SIGN_NOT_TOWN = {'gemeinde', 'stadt', 'landkreis', 'kreis', 'ortsteil', 'stop', 'umleitung', 'ende', 'zone',
                  'polizei', 'achtung', 'baustelle', 'bahnhof', 'zentrum', 'centrum', 'innenstadt', 'kirche', 'schule'}
-# the lines under an Ortstafel's name: its district or municipality ("Lkr. Ravensburg", "Große Kreisstadt Ravensburg")
-SIGN_DISTRICT = re.compile(r"(?i)^\W*(?:lkr|landkreis|kreis|gemeinde|gem|gde|goe|stadt|markt|ortsteil|ot|bezirk"
+# the lines under an Ortstafel's name: its district or municipality ("Lkr. Ravensburg", "Große Kreisstadt Ravensburg";
+# a Swiss hamlet's in brackets: "Bidems/Fluppi (Bad Ragaz)", TP4rTpAxhRw at 3:09, "Weite (Wartau)", M1A7EV7qc1Q; read
+# with both brackets: a "(" alone is often the sign's border, "(Heiligkreuz" at fo5eU7SbFHA's sign; and not a
+# direction sign's "Sargans (Zentrum)", TP4rTpAxhRw at 4:07)
+SIGN_DISTRICT = re.compile(rf"(?i)^\s*\((?!\s*(?:{'|'.join(SIGN_NOT_TOWN)}))[^()]*\)\W*$"
+                           r"|^\W*(?:lkr|landkreis|kreis|gemeinde|gem|gde|goe|stadt|markt|ortsteil|ot|bezirk"
                            r"|bez|kanton"
                            r"|(?:gro(?:ß|ss)e\s+)?kreisstad\w*|gro(?:ß|ss)e)\b")
 SIGN_NAME = re.compile(r"^[A-ZÄÖÜ][A-Za-zÄÖÜäöüß.\-' ]{3,}$")
@@ -10334,11 +10352,28 @@ def town_sign_events(read, places):
     raw = {u: [x for x in read[u] if not mark(x)] for u in times}
 
     def words_at(u):  # the texts read but the sign's district line and fragments of a longer word read with them
-        ws = [x.strip(' |)(]![') for x in raw[u] if wordy(x) and not SIGN_DISTRICT.match(x)]
+        texts = [x for x in raw[u] if wordy(x) and not SIGN_DISTRICT.match(x)]
+        ws = [x.strip(' |)(]![') for x in texts]
+        # a name of two words read as two texts side by side ("Bad", "J Ragaz" on Bad Ragaz's sign, TP4rTpAxhRw):
+        # joined when together they name a place of more than one word (not with a name in brackets: "Weite",
+        # "(Wartau" is Weite in Wartau)
+        for i in range(len(ws) - 1):
+            if '(' not in texts[i + 1] and (m := match(f'{ws[i]} {ws[i + 1]}')) and re.search(r'[\s-]', m[0]) \
+                    and not any((n := match(x)) and n[0] == m[0] for x in ws[i:i + 2]):
+                ws[i:i + 2] = [f'{ws[i]} {ws[i + 1]}']
+                break
         return [w for w in ws if not any(o != w and _sign_key(o).startswith(_sign_key(w)[:4]) and len(o) > len(w)
                                          for o in ws)]
-    # (but a speed limit's bare number: Switzerland puts "50" beside its town signs, 8S_2qLyZ2k8's Wangs)
-    read = {u: words_at(u) + [x for x in raw[u] if re.search(r'\d', x) and not SIGN_SPEED.match(x)] for u in times}
+
+    # (but a speed limit's bare number: Switzerland puts "50" beside its town signs, 8S_2qLyZ2k8's Wangs; also the
+    # start of one read within half a second, the sign leaving the picture: "6" of the "60" over Bad Ragaz's sign,
+    # TP4rTpAxhRw)
+    def speed(x, u):
+        d = re.sub(r'\W', '', x)
+        return SIGN_SPEED.match(x) or d.isdigit() and any(
+            re.sub(r'\W', '', y).startswith(d) for v in times if abs(float(v) - float(u)) <= 0.5 for y in raw[v]
+            if SIGN_SPEED.match(y))
+    read = {u: words_at(u) + [x for x in raw[u] if re.search(r'\d', x) and not speed(x, u)] for u in times}
     # (a frame with nothing but a speed limit or the channel's mark is no other sign)
     quiet = {u for u in times if all(SIGN_SPEED.match(x) for x in raw[u])}
     lone = {u for u in times
@@ -10547,7 +10582,7 @@ def town_sign_split(p, sig_path, df, home=None):
             # a hamlet's sign names its Gemeinde under it: the drive is in that ("Kasernen / Gde. Berg",
             # 35ao15Ju1Nk; user, 2026-10-27)
             name = next((n for u in read if abs(float(u) - t) <= 1 for x in read[u]
-                         if not SIGN_DISTRICT.match(x) and (n := _sign_place(x, places)) and n != name
+                         if not SIGN_DISTRICT.match(x.strip(' ()')) and (n := _sign_place(x, places)) and n != name
                          and kind.get(n) in ('village', 'town', 'city')), None)
             if not name:
                 continue
