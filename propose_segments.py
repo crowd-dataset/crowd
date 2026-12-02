@@ -6675,13 +6675,22 @@ OPEN_ROAD_CHAPTER = re.compile(r"(?i)^(?:(?:US|SR|FM|CR|TX|I|[A-Z]{1,2}|hwy|high
                                r"|.*\bcounty(?: line)?\b)")
 
 
-def chapter_localities(chapters, df, near_home=None, near=None, km=150, first=None, open_road=False):
+LEG_CHAPTER = re.compile(r"^(.+?)\s+(?:-|–|—|to|→|->)\s+(.+?)$")
+# a title ending in a drive "A - B" between two places, after anything: "Norway & Sweden 2023/24 Part 10 Stavanger -
+# Preikestolen"
+TITLE_LEG = re.compile(r"(?<![\w'’.-])([A-ZÀ-ÞĀ-Ž][\w'’.-]+(?: [A-ZÀ-ÞĀ-Ž][\w'’.-]+){0,2})\s[-–—]\s"
+                       r"([A-ZÀ-ÞĀ-Ž][\w'’.-]+(?: [A-ZÀ-ÞĀ-Ž][\w'’.-]+){0,2})\s*$")
+FERRY_WORD = re.compile(r'(?i)\b(?:ferry|ferries|fähre|ferje|færge|färja|traghetto|ferryboat)\b')
+
+
+def chapter_localities(chapters, df, near_home=None, near=None, km=150, first=None, open_road=False, leg=None):
     """[(start, end, locality)] stretches of a video by the localities its chapters name, or [] when none does.
     A chapter naming none (a road, a sight) is still in the locality before it; leading ones in the first named.
     near_home(name) gives a locality not in the mapping yet for a chapter that is just a place name. near=(lat,
     lon): only localities within km of it (Nqej7zmNUzI, a Yokohama drive: its "Kanazawa" is a ward of Yokohama,
     not Kanazawa, Ishikawa). first: the locality of the chapters before the first named one (the title's).
-    open_road: a drive between towns, whose OPEN_ROAD_CHAPTER stretches have no locality."""
+    open_road: a drive between towns, whose OPEN_ROAD_CHAPTER stretches have no locality. leg: (A, B) of a title
+    ending in "A - B" (TITLE_LEG)."""
     locs = []
     for start, name in chapters:
         if open_road and OPEN_ROAD_CHAPTER.match(CHAPTER_PREFIX.sub('', name.strip(' .!-'))):
@@ -6729,6 +6738,28 @@ def chapter_localities(chapters, df, near_home=None, near=None, km=150, first=No
     named = [loc for loc in locs if loc and loc != 'open road']
     if not named:
         return []
+    # a leading chapter that is a leg to other places is the road there, not the first named locality: "Sandvikvåg -
+    # Halhjem Ferry" before "Bergen" (z9to2vtH18k was Bergen from 0:15; user, 2026-12-02: "chapters were not used")
+    lead = next(i for i, loc in enumerate(locs) if loc and loc != 'open road')
+    for i in range(lead):
+        name = chapters[i][1]
+        hop = LEG_CHAPTER.match(CHAPTER_PREFIX.sub('', name.strip(' .!')))
+        if hop and (FERRY_WORD.search(name) or any(
+                (o := _title_locality(x, df, exact_case=True, word_needs_state=True))
+                and o[0] != (first or named[0])[0] for x in hop.groups())):
+            locs[i] = 'open road'
+    # a drive titled "A - B" (serpenz71's "Part 10 Stavanger - Preikestolen"): a chapter naming an end that is no
+    # locality is out of town (Stavanger was offered to the end, past the "Preikestolen" chapter at 22:12), and when
+    # the first locality found is B the chapters before it are the road from A ("Preikestolen - Haugesund": its
+    # "Karmøy Tunnel" before "Haugesund"; user, 2026-12-02: "recheck videos ... based on chapters")
+    if leg:
+        ends = {_name_key(x) for x in leg}
+        for i, (_, name) in enumerate(chapters):
+            if not locs[i] and _name_key(CHAPTER_PREFIX.sub('', name.strip(' .!-'))) in ends:
+                locs[i] = 'open road'
+        if _name_key(named[0][0]) == _name_key(leg[1]) and _name_key(leg[0]) != _name_key(leg[1]):
+            for i in range(lead):
+                locs[i] = 'open road'
     out, current = [], first or named[0]
     for (start, _), loc, nxt in zip(chapters, locs, [t for t, _ in chapters[1:]] + [float('inf')]):
         current = None if loc == 'open road' else loc or current
@@ -12224,6 +12255,12 @@ def process_channel(url, country, out_dir, pause_s=15, limit=None, download=True
             # is that town, as its sign would be (JszmgYHlqug, Lucerne: Hergiswil, Stans, Sarnen, Sachseln, Lungern;
             # user, 2026-11-13: "chapters show localities")
             base = named_ends[0] if named_ends else titled
+            # ... none: the first town of the chapters in the one country the title names ("Germany & Benelux 2023
+            # Part 19 Dreis Tiefenbach - Bad Berleburg", its chapters 11 towns, had no locality: _rIglwjYAg8)
+            if not base and len(named := title_countries(p['title'])) == 1 and (code := _iso2(named[0])):
+                base = next(([h[0], None, named[0]] for _, n in video_chapters(metas[p['video']])
+                             if (pl := chapter_place(n)) and (h := _osm_place(pl, (code,))) and h[0]
+                             and h[4] is not None), None)
             # (a town not in the mapping yet where OpenStreetMap has it: Bs8KDqeeSEE's "DRIVE TO SION", its chapters
             # Visp, Raron, Leuk, Sion, Vétroz, Ardon; user, 2026-11-14)
             if base and base[2] in TOWN_SIGN_COUNTRIES and (a0 := _locality_anchor(base, df) or (
@@ -12237,8 +12274,10 @@ def process_channel(url, country, out_dir, pause_s=15, limit=None, download=True
                         (h := _osm_place(base[0], (_iso2(base[2]),))) and h[4] is not None
                         and (*base[:3], h[4], h[5]))) and a0[3] is not None:
                 near_town = ChapterTowns(named_ends, (*base[:3], a0[3], a0[4]), df)
+            leg = TITLE_LEG.search(p.get('drive_title') or p['title'])
             stretches = chapter_localities(video_chapters(metas[p['video']]), df[reach], near_town,
-                                           near=at[3:5] if at else None, first=start or titled, open_road=bool(ends))
+                                           near=at[3:5] if at else None, first=start or titled, open_road=bool(ends),
+                                           leg=leg.groups() if leg else None)
             if signs_from and len(stretches) < 2:
                 p['entries'] = signed  # no towns in the chapters: the signs' split stays
                 continue
