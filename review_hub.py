@@ -46,6 +46,7 @@ body{font:15px system-ui,sans-serif;margin:24px;max-width:760px;color:#222}
 a.b{display:flex;justify-content:space-between;padding:12px 16px;margin:8px 0;border:1px solid #ccc;
  border-radius:8px;text-decoration:none;color:inherit}
 a.b:hover{background:#f3f6ff;border-color:#68f}
+a.b .rc{display:block;margin-top:3px;color:#8a4b00;font-size:13px}
 .n{font-weight:600}.s{color:#666}.done{color:#999}
 p.ok{color:#888;margin:2px 0;font-size:13px}
 table.days{border-collapse:collapse;margin:8px 0 14px;font-size:14px;width:100%;font-variant-numeric:tabular-nums}
@@ -145,7 +146,8 @@ function goPort(p) {
 </details>{% endfor %}
 {% for b in batches %}
 <a class="b" href="/open/{{ b.name }}" target="_blank"><span><span class="n">{{ b.name }}</span>
- <span class="s">{% if b.row %}· row {{ b.row }} {% endif %}· {{ b.state }}</span></span>
+ <span class="s">{% if b.row %}· row {{ b.row }} {% endif %}· {{ b.state }}</span>
+ {%- if b.recheck %}<span class="rc">🔁 {{ b.recheck }}</span>{% endif %}</span>
  <span>{{ b.waiting }} of {{ b.proposed }} to review</span></a>
 {% else %}<p>Nothing to review.</p>{% endfor %}
 {% if unapplied %}<h2>✅ Approved, not in the mapping yet
@@ -315,12 +317,45 @@ def index():
             later = set(json.load(f))
     except (OSError, ValueError):
         later = set()
+    rechecked = recheck_open()
     for b in batches:
         if b['name'] in later:
             b['state'] = 'for later · ' + b['state']
-    batches.sort(key=lambda b: b['name'] in later)
+        if b['name'] in rechecked:
+            n, why = rechecked[b['name']]
+            b['recheck'] = f"{n} video{'s' if n > 1 else ''} offered again to check: {why}"
+    # ... and those with the most re-offered videos to check first (user, 2026-12-02: "which one is best to check
+    # next"); a batch for later stays last
+    batches.sort(key=lambda b: (b['name'] in later, -rechecked.get(b['name'], (0,))[0]))
     return render_template_string(PAGE, batches=batches, done=done, health=health, cookies=cookies,
                                   unapplied=unapplied, added=load_added(), hm=day_time)
+
+
+# batches whose open videos were offered again after a fix ({batch: {"videos": [...], "why": "..."}}; user,
+# 2026-12-02: "label such batches ... for me to know which one is best to check next")
+RECHECK = os.path.join(rc.ROOT, 'rechecked.json')
+
+
+def recheck_open():
+    """{batch: (how many of its re-offered videos are still undecided, why they were offered again)}."""
+    try:
+        with open(RECHECK) as f:
+            marked = json.load(f)
+    except (OSError, ValueError):
+        return {}
+    out = {}
+    for name, x in marked.items():
+        try:
+            with open(os.path.join(rc.ROOT, name, 'plan.json')) as f:
+                plan = json.load(f)
+        except (OSError, ValueError):
+            continue
+        vids = set(x.get('videos') or [])
+        n = sum(1 for p in plan if p['video'] in vids and p.get('entries')
+                and not any(g.get('decision') or g.get('applied') for e in p['entries'] for g in e['segments']))
+        if n:
+            out[name] = (n, x.get('why') or '')
+    return out
 
 
 ADDED = os.path.join(rc.ROOT, 'added_videos.json')  # dashboards/added_videos.py, nightly (build_dataset_page.sh)
