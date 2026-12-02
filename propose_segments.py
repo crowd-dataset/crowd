@@ -11316,9 +11316,27 @@ def not_latin(name):
 
 
 def told_countries(title):
-    """The countries a title names, but as part of a longer name ("Jersey City", "Mt. Lebanon", "Jamaica Queens")."""
-    return [c for c in title_countries(title) if not re.search(
-        rf"\b(?:Mt\.?|Mount|New|East|West|North|South)\s+{re.escape(c)}\b|\b{re.escape(c)}\s+[A-Z]", title or '')]
+    """The countries a title names, but as part of a longer name ("Jersey City", "Mt. Lebanon", "Jamaica Queens").
+    A country opening the title or a part of it ("Andorra Andorra Center, Gopro", "... / Portugal Fatima Center") is
+    the video's label, not part of a name, unless a city or a US state follows ("Jersey City", "Lebanon Tennessee"):
+    horsfrontieres' towns were looked up in the channel's other countries (Wbc4NCPr7yA: the description's "Déjà" was
+    Deja, Romania; user, 2026-12-02). Of 194 reviewed videos it adds a country to, 145 were approved there, 38
+    rejected, 5 elsewhere (3 border crossings, and the two exceptions)."""
+    title = title or ''
+    out = []
+    for c in title_countries(title):
+        e = re.escape(c)
+        if re.search(rf"\b(?:Mt\.?|Mount|New|East|West|North|South)\s+{e}\b", title):
+            continue
+        for m in re.finditer(rf"\b{e}\b", title):
+            nxt = re.match(r"\s+([A-Z][\w.'’-]*(?:\s+[A-Z][\w.'’-]*)?)", title[m.end():])
+            if not nxt or (re.search(r"(?:^|[/|•–—:(]\s*)$", title[:m.start()])
+                           and not re.match(r"(?:City|Town|County)\b", nxt.group(1))
+                           and not any(w.lower() in add_video.US_STATE_CODES
+                                       for w in (nxt.group(1), nxt.group(1).split()[0]))):
+                out.append(c)
+                break
+    return out
 
 
 def locate_now(p, df, home, sig_path=None, meta=None, boilerplate=frozenset()):
@@ -12107,7 +12125,8 @@ def process_channel(url, country, out_dir, pause_s=15, limit=None, download=True
             # rejected, 1 wrong ("Buffalo area, better than NYC")
             if not guess:
                 pop = pd.to_numeric(df['population_locality'], errors='coerce').fillna(0)
-                guess = _title_locality(meta['title'], df[pop >= BIG_CITY_ANYWHERE])
+                guess = (_title_locality(meta['title'], df[pop >= BIG_CITY_ANYWHERE])
+                         or _title_locality(meta['title'], df[pop >= BIG_CITY_NAMED], exact_case=True))
         locality = title_city(meta['title'], guess, df)
         locality = far_district(meta['title'], locality, df) or locality
         touched.append(vid)
@@ -12633,6 +12652,10 @@ REVIEW_PAGE = 50  # videos with something left to decide shown at once in the re
 MAX_MERGE_GAP_S = 2  # wider gaps are excluded footage (stops, freeway), not suggested splits
 CHANNEL_DONE = 'Every video of this channel is proposed or in the mapping.'
 BIG_CITY_ANYWHERE = 500000  # a city this big named in a title is that city, wherever the batch is
+# ... and one this big written with its capital: "Foggy Eindhoven" from a Moroccan channel (0g6gudtNclE; user,
+# 2026-12-02). Of reviewed videos with no locality offered, 200,000 instead of 500,000 locates 7 more right and
+# 3 more wrong, 2 of them lowercase suburbs ("boronia to doncaster": Doncaster, UK), which the capital rules out
+BIG_CITY_NAMED = 200000
 HARD_CUTS, HARD_CUTS_H = 10, 60  # this many hard cuts, this many an hour: a vlog cut together, left out
 EDITED_CUTS, EDITED_GHOSTS_H = 8, 40  # this many edit cuts with this many ghosts an hour: an edited drive, left out
 CHANNEL_REJECTED = 'channel_rejected'  # a file in a channel's folder: the reviewer rejected the whole channel
