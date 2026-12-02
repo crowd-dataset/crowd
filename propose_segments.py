@@ -4456,6 +4456,15 @@ def caption_end(video_id, sig, texts=None):
 CLOCK_JUMP_S = 6  # the camera's clock jumping this far ahead of the video for good: footage was cut out
 
 
+def opening_clock(sig):
+    """[(t, clock seconds)] of the time stamps the opening's texts show (screen_text, read by opening_texts)."""
+    try:
+        texts = json.loads(str(sig['screen_text'])) if 'screen_text' in sig else {}
+    except ValueError:
+        return []
+    return sorted((float(t), c) for t, x in texts.items() if (c := parse_clock(' '.join(x))) is not None)
+
+
 def overlay_speedup(sig):
     """Why the overlay says the video is sped up, else None: its time stamp runs faster than the video (at least 3
     readings 20 s or more apart at a plausible 0.5-10x, the middle rate 1.4 or more and 70% of them over 1.3), or
@@ -4464,8 +4473,19 @@ def overlay_speedup(sig):
     at 128."""
     clock = np.asarray(sig.get('clock', np.zeros((0, 2)))).reshape(-1, 2)
     rates = [((c2 - c1) % 86400) / (t2 - t1) for (t1, c1), (t2, c2) in zip(clock, clock[1:]) if t2 - t1 >= 20]
+    few = 3
+    # ... else the clock the opening's texts show (every 5 s of the first minute), read 15 s apart: the overlay
+    # reader may find none (ilRMjtP4mM4's "14:36:59", 14:37:14 5 s later: 3x; user, 2026-12-03: "there is time
+    # overlay which is also sped up. detect such cases and do not offer"). Of 298 analysed videos with such
+    # readings it calls 3 sped up, all rejected or left out (R0jImLnQ94k 4x, a time-lapse), no approved one
+    if len(clock) < 4 and (shown := opening_clock(sig)):
+        chain = shown[:1]
+        for t, c in shown[1:]:
+            if t - chain[-1][0] >= 15:
+                chain.append((t, c))
+        rates, few = [((c2 - c1) % 86400) / (t2 - t1) for (t1, c1), (t2, c2) in zip(chain, chain[1:])], 2
     sane = [r for r in rates if 0.5 <= r <= 10]  # 245x or 0.01x is a misread digit, not a speed-up
-    if (len(sane) >= 3 and len(sane) >= len(rates) / 2 and np.median(sane) >= 1.4
+    if (len(sane) >= few and len(sane) >= len(rates) / 2 and np.median(sane) >= 1.4
             and np.mean(np.array(sane) > 1.3) >= 0.7):
         return f'sped up: the time stamp in the picture runs {np.median(sane):.1f}x as fast as the video'
     gps = np.asarray(sig.get('gps', np.zeros((0, 3)))).reshape(-1, 3)
@@ -6001,7 +6021,14 @@ COUNTRY_ALIASES = {'England': 'United Kingdom', 'Scotland': 'United Kingdom', 'W
                    'USA': 'United States',
                    'Reino Unido': 'United Kingdom', 'Royaume-Uni': 'United Kingdom', 'Marruecos': 'Morocco',
                    'Maroc': 'Morocco', 'Perú': 'Peru', 'Panamá': 'Panama', 'Turquía': 'Türkiye', 'Turquia': 'Türkiye',
-                   'Turquie': 'Türkiye', 'Россия': 'Russia', 'Україна': 'Ukraine', 'Ukraina': 'Ukraine'}
+                   'Turquie': 'Türkiye', 'Россия': 'Russia', 'Україна': 'Ukraine', 'Ukraina': 'Ukraine',
+                   # Montenegro in its own language, as its grammar ends it: "Budva - Sveti Stefan, Crna Gora" and
+                   # "Putovanje kroz Crnu Goru" was Góra, Poland, then near Sarajevo (njhaZYFqPPQ, yIxjay8WbXM; user,
+                   # 2026-12-03); Bosnia and North Macedonia likewise
+                   'Crna Gora': 'Montenegro', 'Crne Gore': 'Montenegro', 'Crnoj Gori': 'Montenegro',
+                   'Crnu Goru': 'Montenegro', 'Црна Гора': 'Montenegro',
+                   'Bosna i Hercegovina': 'Bosnia and Herzegovina', 'BiH': 'Bosnia and Herzegovina',
+                   'Makedonija': 'North Macedonia', 'Severna Makedonija': 'North Macedonia'}
 
 
 # words that make a country's everyday name part of a place's or a thing's: "Turkey Run", "Turkey Creek", "Turkey Lake
@@ -9051,6 +9078,8 @@ DASH_NOT_PLACE = NOT_PLACE | STREET_WORDS | {'day', 'time', 'lapse', 'sunny', 'w
 _PAIR_NAME = rf"{_DASH_WORD}(?: (?:(?:aan|op|den|de) )*{_DASH_WORD})*"
 BARE_PAIR = re.compile(rf"\s*({_PAIR_NAME})(?:\s+[-–—]\s*|\s*[-–—]\s+|[-–—](?=[^_]*_\d))({_PAIR_NAME})"
                        r"(?:\s*\([^)]*\))?(?:\s*$|\.(?:\s|$)|[_ ]\d{6,8}(?:_\d+)?(?:\.\w+)?$|\s+\d{4}$|\s+(?=[a-z]))")
+# ... with the country and a note after commas: "Tivat - Budva, Crna Gora, magistralni put, avgust 2025." (yIxjay8WbXM)
+PAIR_COUNTRY = re.compile(rf"\s*({_PAIR_NAME})\s+[-–—]\s+({_PAIR_NAME}),\s*([^,.|]+?)\s*(?:[,.|]|$)")
 UNDERSCORE_PAIR = re.compile(r"([A-ZÀ-Þ][a-zà-ÿ][^\W_]*)_([A-ZÀ-Þ][a-zà-ÿ][^\W_]*)")
 PART_OF_TOWN = {'north', 'south', 'east', 'west', 'noord', 'zuid', 'oost', 'nord', 'süd', 'sud', 'ost', 'centrum',
                 'centre', 'center', 'zentrum', 'centro', 'downtown', 'uptown', 'midtown'}
@@ -9316,6 +9345,14 @@ def drive_title(title, description):
             and not MONTH_WORD.search(f'{m[1]} {m[2]}') and not any(ordinary(x.split()[0]) for x in (m[1], m[2])) \
             and not {m[1].lower(), m[2].lower()} & PART_OF_TOWN:  # "Amstelveen Westwijk - Zuid" is no Amsterdam-Zuid
         return f'from {m[1]} to {m[2]}'
+    # ... or followed by the country it is in, then words of the drive: "Budva - Sveti Stefan, Crna Gora, vožnja
+    # automobilom, avgust 2025." (njhaZYFqPPQ, yIxjay8WbXM; user, 2026-12-03: "drive between 2 localities in title",
+    # proposed as one). Of 8 reviewed such titles, both towns were approved in 5, one of them in 2
+    if (m := PAIR_COUNTRY.match(title)) and len(m[3].split()) <= 3 and title_countries(m[3]) \
+            and not {w.lower() for w in f'{m[1]} {m[2]}'.split()} & DASH_NOT_PLACE \
+            and not MONTH_WORD.search(f'{m[1]} {m[2]}') and not any(ordinary(x.split()[0]) for x in (m[1], m[2])) \
+            and not {m[1].lower(), m[2].lower()} & PART_OF_TOWN:
+        return f'from {m[1]} to {m[2]}, {m[3]}'
     # ... or as a file's name: "Alkmaar_Bergen" (vWeITDWfXNA; user, 2026-11-04: Bergen, NH, not Norway),
     # "DenHaag_Alkmaar" (reviewed as both)
     if m := UNDERSCORE_PAIR.fullmatch(title):
@@ -11325,10 +11362,11 @@ def told_countries(title):
     title = title or ''
     out = []
     for c in title_countries(title):
-        e = re.escape(c)
-        if re.search(rf"\b(?:Mt\.?|Mount|New|East|West|North|South)\s+{e}\b", title):
+        # by its own name or another the title used ("Budva - Sveti Stefan, Crna Gora": njhaZYFqPPQ)
+        e = '|'.join(re.escape(n) for n in [c, *(a for a, x in COUNTRY_ALIASES.items() if x == c)])
+        if re.search(rf"\b(?:Mt\.?|Mount|New|East|West|North|South)\s+(?:{e})\b", title):
             continue
-        for m in re.finditer(rf"\b{e}\b", title):
+        for m in re.finditer(rf"\b(?:{e})\b", title):
             nxt = re.match(r"\s+([A-Z][\w.'’-]*(?:\s+[A-Z][\w.'’-]*)?)", title[m.end():])
             if not nxt or (re.search(r"(?:^|[/|•–—:(]\s*)$", title[:m.start()])
                            and not re.match(r"(?:City|Town|County)\b", nxt.group(1))
