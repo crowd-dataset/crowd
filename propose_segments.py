@@ -7434,6 +7434,26 @@ QUALIFIED = re.compile(r'(?:\s+(?:na|nad|pod|pri|am|an der|an den|im|bei|ob der|
 # OpenStreetMap names Vietnam's communes, wards and townships (xã, phường, thị trấn) "Vĩnh Thủy Commune": the place
 # is Vĩnh Thủy (qG9Q7HKoKAE; user, 2026-12-01: "don't suggest names like that")
 VN_UNIT = re.compile(r'(?<=\w) (?:Commune|Ward|Township)$')
+# an administrative unit is no locality: OpenStreetMap writes Greece's "Municipal unit of Argalasti" and "Volos
+# Municipality" as the city of the villages in them (Agria's address: city "Volos Municipality", town "Agria"), so a
+# drive's points in Argalasti and Agria were offered as those units (1CWCiPAoLo8; user, 2026-12-02: "not a locality,
+# and such variants should not be offered"); of the 12 reviewed offers so named (Kladovo Municipality, Pale
+# Municipality (RS), Municipa Unit of Falanthos, District of Belconnen, ...) none was approved
+ADMIN_UNIT = re.compile(r'(?i)^(?:the )?(?:(?:district |regional |urban )?municipal(?:ity|e)?|municipa|community'
+                        r'|district|regional unit|commune)\b.*\bof\b|\bmunicipa(?:l)? unit\b'
+                        r'|\b(?:urban )?municipality\b|\bcommunity$')
+
+
+def _osm_town(a):
+    """(town, kind) of an OpenStreetMap address: its city, town, village, municipality or hamlet, the first that is
+    no administrative unit (ADMIN_UNIT); Cyprus' villages are "Empa Community" (_osm_reverse)."""
+    for kind in ('city', 'town', 'village', 'municipality', 'hamlet'):
+        town = _osm_names(a.get(kind))[0] if a.get(kind) else None
+        if town and _country_code(a) == 'CY':
+            town = re.sub(r'(?<=\w) (?:Community|Municipality)$', '', town)
+        if town and not ADMIN_UNIT.search(town):
+            return town, kind
+    return None, None
 
 
 @_remembered
@@ -7515,8 +7535,7 @@ def _osm_place(phrase, country_codes, near=None, reach_km=None, home=None):
                               and _name_key(_osm_name(f.raw)) == wanted for f in found) for s in regions):
         return None
     a = r.raw.get('address', {})
-    kind = next((k for k in ('city', 'town', 'village', 'municipality', 'hamlet') if a.get(k)), None)
-    town = _osm_names(a.get(kind))[0] if kind else None
+    town, kind = _osm_town(a)
 
     # Croatian, Serbian, Bosnian and Slovenian towns and municipalities are "Grad", "Općina", "Opština", "Občina" in
     # OpenStreetMap: the name is the town's own when the phrase names it ("Općina Vladislavci" is Vladislavci), else
@@ -8504,8 +8523,7 @@ def _osm_reverse(lat, lon):
     """(town, region, country code, region code) at a point; town is the city, town, village or township."""
     r = _nominatim('reverse', (lat, lon), zoom=14, addressdetails=True, language='en', timeout=15)
     a = (r.raw.get('address') or {}) if r else {}
-    kind = next((k for k in ('city', 'town', 'village', 'municipality', 'hamlet') if a.get(k)), None)
-    town = _osm_names(a.get(kind))[0] if kind else None
+    town, kind = _osm_town(a)
     if a.get('state') == 'Puerto Rico' and a.get('county'):  # its localities are the municipios (Río Piedras is in
         town, kind = re.sub(r'\s+Municipio$', '', a['county']), 'city'  # San Juan), which OSM keeps as counties
     if town:
@@ -10042,6 +10060,14 @@ def chapter_place(name):
     ("A to B") names none."""
     name = CHAPTER_PREFIX.sub('', str(name).strip()).strip(' .!')
     name = re.sub(r'\s*\([^)]*\)', '', name).strip()
+    # a name in two scripts is the Latin one: "Καλά Νερά/Kala Nera" (1CWCiPAoLo8's villages were not read as places, so
+    # its drive was offered as two "Municipal unit of Argalasti" and "Volos Municipality"; user, 2026-12-02: use each
+    # of those small villages from chapter)
+    if len(two := [x.strip() for x in name.split('/')]) == 2 and all(two) \
+            and sum(latin := [all('LATIN' in unicodedata.name(c, '') for c in x if c.isalpha()) for x in two]) == 1:
+        name = two[latin.index(True)]
+    elif len(two) == 2 and two[0] and two[0] == two[1]:  # ... and "Kala Nera/Kala Nera" as the review page shows it
+        name = two[0]
     if DASH_PLACE.fullmatch(name) and len(name) > 3 and not re.search(r'\s+(?:to|→|->|–|—|-)\s+', name) \
             and not CHAPTER_NOT_STOP.search(name) and not LEG_ROAD.search(name) \
             and not all(ordinary(w) for w in re.split(r"[\s'’-]+", name.lower()) if w):
