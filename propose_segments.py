@@ -12044,8 +12044,11 @@ def process_channel(url, country, out_dir, pause_s=15, limit=None, download=True
                 vehicle_note += (f'; the camera rolls side to side as on a bicycle ({roll:.1f} degrees): check the '
                                  'vehicle')
         named = title_countries(meta['title'])  # "…hacia Carolina, Puerto Rico": not San Juan, Texas
+        # (a title naming countries, none of them the batch's, is not looked up in the batch's: "Norway & Sweden
+        # 2023/24 Part 13 Halhjem - Bergen" from a Dutch channel was Bergen, NH, z9to2vtH18k; user, 2026-12-02)
         guess = (transit_city(meta['title'], df)
-                 or guess_locality(meta['title'], named[0] if len(named) == 1 else country, df))
+                 or guess_locality(meta['title'], named[0] if len(named) == 1 else country, df)
+                 if len(named) < 2 or country in named else None)
         if not guess and len(named) > 1:  # "Slovenia Metlika 4K | ... | LUNITO Finland" (AKJFTdnsw-I, a channel
             # naming its home): the one named country that has a town of the title (user, 2026-10-17)
             found = {tuple(g) for c in named if (g := guess_locality(meta['title'], c, df))}
