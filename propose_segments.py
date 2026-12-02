@@ -5362,7 +5362,11 @@ def stuck_counts():
 
 
 MIN_UPLOAD_S = 300  # the paper requires source uploads of at least five minutes
-EXCLUDE_TITLE = re.compile(r'walking tour|walk tour|city walk|time[- ]?lapse|hyperlapse|compilation'
+# time-lapse in other languages too: "Voiture Conduite laps de temps (Driving in France) - Paris" (R0jImLnQ94k; user,
+# 2026-12-02: "timelapse in title"), "Timelaps", "Zeitraffer", "en cámara rápida"; none is in a mapped video's title
+EXCLUDE_TITLE = re.compile(r'walking tour|walk tour|city walk|time[- ]?laps(?:e|\b)|hyper-?laps(?:e|\b)|compilation'
+                           r'|laps de temps|en accéléré|zeitraffer|cámara rápida|przyspieszon|ускоренн|таймлапс'
+                           r'|タイムラプス|타임랩스|延时摄影|縮時'
                            r'|sped[- ]?up|speed(?:ed)?[- ]?up|fast[- ]?forward|\b\d(?:\.\d)?x speed\b|\bx\d speed\b'
                            r'|\bcrash|\baccident|multi[- ]?angle', re.I)  # multi-angle: 5k8awa6rpmA
 # a computer game's drive: its name in the title, or the description plays "in" or "of" it or has a "Game:" line
