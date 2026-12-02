@@ -5364,11 +5364,18 @@ def stuck_counts():
 MIN_UPLOAD_S = 300  # the paper requires source uploads of at least five minutes
 # time-lapse in other languages too: "Voiture Conduite laps de temps (Driving in France) - Paris" (R0jImLnQ94k; user,
 # 2026-12-02: "timelapse in title"), "Timelaps", "Zeitraffer", "en cámara rápida"; none is in a mapped video's title
+PLANE_MOVE = r'(?:landing|taking[- ]off|take[- ]?off|taxi(?:i)?ng|taxing)'
 EXCLUDE_TITLE = re.compile(r'walking tour|walk tour|city walk|time[- ]?laps(?:e|\b)|hyper-?laps(?:e|\b)|compilation'
                            r'|laps de temps|en accéléré|zeitraffer|cámara rápida|przyspieszon|ускоренн|таймлапс'
                            r'|タイムラプス|타임랩스|延时摄影|縮時'
                            r'|sped[- ]?up|speed(?:ed)?[- ]?up|fast[- ]?forward|\b\d(?:\.\d)?x speed\b|\bx\d speed\b'
-                           r'|\bcrash|\baccident|multi[- ]?angle', re.I)  # multi-angle: 5k8awa6rpmA
+                           r'|\bcrash|\baccident|multi[- ]?angle'  # multi-angle: 5k8awa6rpmA
+                           # a plane's take-off or landing (SkbikiIbThU "Landing and Taxing Pudong Airport", user
+                           # 2026-12-02: "view from plane"; 330 such titles, none approved)
+                           rf'|\b{PLANE_MOVE}\b.{{0,40}}\b(?:airport|runway|airlines?)\b'
+                           rf'|\b(?:airport|runway)\b.{{0,40}}\b{PLANE_MOVE}\b'
+                           r'|\b(?:air|aero)plane\b|\bin[- ]?flight\b|\bwindow seat\b|\bplane (?:view|window|ride)\b'
+                           r'|\bflight (?:from|to)\b|🛫|🛬', re.I)
 # a computer game's drive: its name in the title, or the description plays "in" or "of" it or has a "Game:" line
 # (vYpRsSmKY70: "the stunning roads of The Crew Motorfest"; user, 2026-11-02). Not a hashtag or keyword list ("#GTA6",
 # "border crossing cyberpunk 2077" on real drives), nor a real drive before one ("Driving Real Tokyo Before Forza
