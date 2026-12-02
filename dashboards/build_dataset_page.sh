@@ -41,6 +41,24 @@ echo "== $(date '+%F %T') analysis"
 # hub's "Videos added per day" stayed a day behind. The exports left behind by a stopped run are stopped too
 perl -e 'alarm shift; exec @ARGV' 3600 python analysis.py 2>&1 | grep -vE "EPS format|pdftops" | tail -3
 pkill -u "$USER" -f 'kaleido plotly --plotlyjs=.*/envs/dataset/' 2>/dev/null
+# a map PNG mini renders blank (macOS kaleido 0.2.1 loses WebGL on a canvas over ~1000 px wide: "Failed to initialize
+# WebGL", only the legend is drawn; 2026-12-02) is replaced by the GitHub Action's copy (Linux renders it; at most a week old)
+python - <<'PY'
+import glob, io, subprocess
+from PIL import Image
+def blank(data):
+    im = Image.open(io.BytesIO(data)).convert('L').resize((200, 150))
+    return sum(v < 235 for v in im.get_flattened_data()) < 0.03 * 200 * 150
+for path in sorted(glob.glob('figures/*map*.png')):
+    if not blank(open(path, 'rb').read()):
+        continue
+    gh = subprocess.run(['git', 'show', f'crowd-main:{path}'], capture_output=True).stdout
+    if gh and not blank(gh):
+        open(path, 'wb').write(gh)
+        print(f'{path}: blank here, the GitHub copy used')
+    else:
+        print(f'{path}: blank, and no good GitHub copy')
+PY
 # the videos each person added in the last 10 days, from the credits analysis.py just updated: the review hub's /added
 python "$REPO/dashboards/added_videos.py" $W "$REPO/_output/proposals/added_videos.json"
 python "$REPO/dashboards/dataset_page.py"
