@@ -11703,7 +11703,11 @@ def process_channel(url, country, out_dir, pause_s=15, limit=None, download=True
             if os.path.exists(plan_path):
                 with open(plan_path) as f:
                     disk = {p['video']: p for p in json.load(f)}
+            known = add_video.load_csv(add_video.FILE_PATH)
             for v in videos:
+                for e in plan[v].get('entries') or []:  # each offered locality as the mapping writes it
+                    if e.get('locality') and not any(g.get('decision') or g.get('applied') for g in e['segments']):
+                        e['locality'] = mapping_locality(e['locality'], known)
                 cur = disk.get(v)
                 ours = cur is not None and json.dumps(cur, sort_keys=True) == committed.get(v)
                 if cur is None or ours or as_proposed(cur) or str(cur.get('exclude', '')).startswith('could not') \
@@ -12647,6 +12651,40 @@ def same_state(a, b):
             or short[0] == full[0] and all(c in rest for c in short))
 
 
+# countries whose place names carry Arabic's article, written apart or not: "El Aouina" is Aouina, "Ras El Jebel"
+# Ras Jebel (both were made new rows beside the mapping's, tnpovnow; user, 2026-12-02: "it causes duplicate cities")
+ARTICLE_COUNTRIES = {'TN', 'DZ', 'MA', 'LY', 'EG', 'SA', 'AE', 'QA', 'KW', 'BH', 'OM', 'JO', 'LB', 'SY', 'IQ', 'YE',
+                     'SD', 'PS', 'MR'}
+ARABIC_ARTICLE = re.compile(r'\b(?:el|al|ad|ar|as|at|az|ech|ed|en|er|es|et|ez)\s+(?=\w)')
+
+
+def _locality_keys(name, articles):
+    key = _name_key(name)
+    return {key, ARABIC_ARTICLE.sub('', key)} if articles else {key}
+
+
+def mapping_locality(loc, df):
+    """An offered [locality, state, country] as the mapping writes it: the row of that name (or another name of it)
+    in the country with the same state (same_state: a state the mapping does not write counts), else the locality
+    without a state where the country's rows carry none. The chapters' "Tunis, Tunis" (OpenStreetMap's governorate)
+    was offered as a new locality beside the mapping's Tunis (oB6mmweqO40; user, 2026-12-02: "it causes duplicate
+    cities")."""
+    if not loc or not loc[0] or len(loc) < 3 or not loc[2]:
+        return loc
+    name, state, country = loc[:3]
+    rows = df[df['country'] == country]
+    articles = _iso2(country) in ARTICLE_COUNTRIES
+    keys = _locality_keys(name, articles)
+    for r in rows.itertuples():
+        there = None if pd.isna(r.state) else r.state
+        if same_state(state, there) and any(keys & _locality_keys(n, articles) for n in
+                                            [r.locality] + add_video._parse_flat_list_cell(r.locality_aka)):
+            return [r.locality, there, country, *loc[3:]]
+    if state and len(rows) and rows['state'].notna().mean() <= 0.5:
+        return [name, None, country, *loc[3:]]
+    return list(loc)
+
+
 def apply_segments(video_id, locality, state, country, segments, vehicle_type, upload_date, channel_id, near=None,
                    at=None):
     """Add reviewed segments to a locality through the add-video form's own submit path, so its overlap and
@@ -12654,6 +12692,7 @@ def apply_segments(video_id, locality, state, country, segments, vehicle_type, u
     at=(lat, lon): where the reviewer put a new locality on the map. Writes the mapping file."""
     client = add_video.app.test_client()
     new_row = None
+    locality, state, country = mapping_locality([locality, state, country], add_video.load_csv(add_video.FILE_PATH))
     for seg in segments:
         _, row = add_video.get_existing_locality_row(add_video.load_csv(add_video.FILE_PATH), locality, state, country)
         if row is None and new_row is None:
