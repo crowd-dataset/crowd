@@ -21,12 +21,21 @@ git -C "$REPO" fetch -q origin && git -C "$REPO" archive origin/main | \
 git -C $W fetch -q "$REPO" +refs/remotes/origin/main:refs/heads/crowd-main && git -C $W reset -q crowd-main || exit 1
 cd $W || exit 1
 export PATH=$HOME/micromamba/envs/dataset/bin:$PATH
-python - <<'PY'
+REPO=$REPO python - <<'PY'
 import json
 c = json.load(open("default.config")); c.update(data=[], videos=[], save_eps=False)
 json.dump(c, open("config", "w"), indent=2)
-json.dump({k: "" for k in json.load(open("default.secret"))}, open("secret", "w"), indent=2)
+# the CARTO key only (from the review repo's secret): without it the maps' tiles come back "API KEY REQUIRED"
+# and the map PNGs are empty (2026-12-02); every other secret stays empty
+import os
+try:
+    key = json.load(open(os.path.join(os.environ["REPO"], "secret"))).get("carto_api_key", "")
+except (OSError, ValueError):
+    key = ""
+json.dump({k: key if k == "carto_api_key" else "" for k in json.load(open("default.secret"))}, open("secret", "w"),
+          indent=2)
 PY
+chmod 600 secret
 echo "== $(date '+%F %T') analysis"
 # at most an hour (it takes ~5 min): on 2026-10-31 a figure export (kaleido) hung and held the build 19 h, so the
 # hub's "Videos added per day" stayed a day behind. The exports left behind by a stopped run are stopped too
