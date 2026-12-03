@@ -5550,6 +5550,25 @@ def says_drive(title):
         else ' ', title or '')))
 
 
+def unlocated(plan):
+    """The videos of a plan with segments to decide whose localities the run has not looked up yet (no "located",
+    no locality, nothing decided)."""
+    return {p['video'] for p in plan if 'entries' in p and not p.get('located')
+            and not any(e.get('locality') for e in p['entries'])
+            and not any(s.get('decision') or s.get('applied') for e in p['entries'] for s in e['segments'])}
+
+
+def batch_processing(plan_dir):
+    """Whether the channel run of this batch folder is still going (channels.json beside it says "processing")."""
+    try:
+        with open(os.path.join(os.path.dirname(plan_dir), 'channels.json')) as f:
+            state = json.load(f)
+    except (OSError, ValueError):
+        return False
+    return any(c.get('name') == os.path.basename(plan_dir) and c.get('status') == 'processing'
+               for c in state.values())
+
+
 def usual_locality(plan, share=0.5, min_videos=5):
     """[locality, state, country] of more than half the channel's reviewed videos (at least min_videos of them),
     else None: CuseVegas drives mostly in Las Vegas, so a drive to "T-Mobile Arena" is there (gkGtNPzzeJ8)."""
@@ -13097,6 +13116,9 @@ background:#fff;color:#222;font-size:13px;cursor:pointer}
       <b>V</b> copy the video and time · <b>B</b> copy the video's ID · <b>E</b> approve ·
       <b>R</b> reject (both then on to the next) ·
       <b>T</b> approve rest · <b>Y</b> reject rest (of its video) · in a time box <b>↑↓</b> ±1 s, <b>←→</b> ±10 s</div>
+    {% if locating %}<div class="clock" title="its run looks up the places of all its videos at its end">
+      {{ locating }} more video{{ 's' if locating > 1 }} of this batch will show once the run has looked up
+      {{ 'their localities' if locating > 1 else 'its locality' }}</div>{% endif %}
     <div id="status"></div>
     {% if likely %}<div class="keys">Likely approvals (✓ likely: no warning in the note, and this batch is 90%+
       approved so far; 97% of such segments were approved): <button class="small" onclick="approveLikely()">Approve
@@ -14433,6 +14455,12 @@ def review(plan_path, port=None):
         plan = load()
         segs = {p['video']: [s for e in p['entries'] for s in e['segments']] for p in plan if 'entries' in p}
         waiting = [v for v, ss in segs.items() if any(not s.get('decision') and not s.get('applied') for s in ss)]
+        # ... but not one whose batch is still running and has not looked for its locality yet: a run shows each
+        # video as soon as it is analysed and locates them all at its end ("located"), so the page offered them with
+        # none (DcoqzhHHzaQ "No Traffic On Easter Day | Hamilton | New Zealand", livenewzealand on lin5080c; user,
+        # 2026-12-03: "city in title")
+        locating = unlocated(plan) if batch_processing(plan_dir) else set()
+        waiting = [v for v in waiting if v not in locating]
         open_videos = set(waiting[:REVIEW_PAGE])
         # approved but held back for want of a locality: shown until it is set, or Apply can never add them
         open_videos |= {p['video'] for p in plan for e in p.get('entries', []) if not e.get('locality')
@@ -14474,6 +14502,7 @@ def review(plan_path, port=None):
         local_ready = sorted(f[:-4] for f in os.listdir(local_dir) if f.endswith('.mp4')
                              and not f.endswith(('.dl.mp4', LOCAL_KEPT))) if os.path.isdir(local_dir) else []
         return render_template_string(REVIEW_HTML, plan=plan, open_videos=open_videos, approved_hidden=approved_hidden,
+                                      locating=len(locating),
                                       local_ready=local_ready,
                                       channel=channel_link(plan),
                                       channel_places=channel_places(
