@@ -479,13 +479,19 @@ def git(*args, check_tree=False, **kw):
 def commit_to_github(files, message):
     """Commit these files as they are here onto GitHub's main and push: the commit is built from origin/main with only
     these files replaced, so this checkout's other files and branch are left as they are. Returns the commit, or None
-    when GitHub has them already. Call with git fetched."""
+    when GitHub has them already. Call with git fetched. With mapping.csv, the videos it no longer has leave every
+    mapping-NAME.csv in the same commit (forget_in_copies): hold the locks of LOCAL_MAPPINGS then."""
     blobs = {f: git('hash-object', '-w', f) for f in files}
     there = git('rev-parse', f'origin/main:{MAPPING}', check_tree=True)
     # a mapping.csv pushed whole undid what reached GitHub meanwhile (2026-10-21: Shadab's cut-time splits of 51
     # videos, reverted by the traffic index job): only one with GitHub's changes taken in (pull_github_mapping)
     if MAPPING in blobs and there not in (merged_with, git('rev-parse', mapping_base(), check_tree=True)):
         raise RuntimeError('GitHub has mapping.csv changes not taken in here: push it with push_mapping')
+    if MAPPING in blobs and (gone := removed_videos()):
+        more = forget_in_copies(gone, files)
+        blobs.update({n: b for n, (b, _) in more.items()})
+        message += ''.join(f'\n{n}: {k} entries of videos taken out of mapping.csv taken out too'
+                           for n, (_, k) in more.items() if k)
     if all(git('rev-parse', f'origin/main:{f}', check_tree=True) == b for f, b in blobs.items()):
         if MAPPING in blobs:
             record_pushed(blobs[MAPPING])
@@ -512,6 +518,62 @@ merged_with = None  # GitHub's mapping.csv (blob) pull_github_mapping last took 
 def record_pushed(blob):
     with open(os.path.join(git('rev-parse', '--absolute-git-dir'), 'mapping-pushed'), 'w') as f:
         f.write(blob)
+
+
+def mapping_videos(table):
+    return {v for cell in table['videos'] for v in add_video._parse_flat_list_cell(cell)}
+
+
+def removed_videos():
+    """The videos GitHub's mapping.csv has and this one does not: taken out here, as pull_github_mapping has brought
+    in what GitHub added (commit_to_github refuses a mapping.csv without that). Call with git fetched."""
+    there = pd.read_csv(io.StringIO(git('show', f'origin/main:{MAPPING}')))
+    return mapping_videos(there) - mapping_videos(add_video.load_csv(add_video.FILE_PATH))
+
+
+def without_videos(table, gone):
+    """Mapping table without the videos gone (their place in every column taken out), rows left with none dropped and
+    ids 1..n. Returns (table, entries taken out)."""
+    taken, empty = 0, []
+    for i in table.index:
+        vids = add_video._parse_flat_list_cell(table.at[i, 'videos'])
+        keep = [j for j, v in enumerate(vids) if v not in gone]
+        if len(keep) == len(vids):
+            continue
+        for c in FLAT + NESTED:
+            cell = add_video._parse_flat_list_cell(table.at[i, c]) if c in FLAT else \
+                add_video._safe_literal_eval(table.at[i, c], [])
+            cell = [cell[j] for j in keep if j < len(cell)]
+            table.at[i, c] = (add_video.compact_flat_list if c in FLAT else add_video.compact_nested_list)(cell)
+        taken += len(vids) - len(keep)
+        if not keep:
+            empty.append(i)
+    table = table.drop(index=empty).reset_index(drop=True)
+    renumber_ids(table)
+    return table, taken
+
+
+def forget_in_copies(gone, files):
+    """The videos gone (taken out of mapping.csv) out of every mapping-NAME.csv too, as the hub's merge would bring
+    them back as new videos of that person's file: 2026-12-02 its merge (fd8bb4f0) put back the 273 videos and 9 rows
+    two pushes had taken out (6ba8e595, 952fdc3c), and 5 videos on 2026-10-24 (2ff69666). A file of this folder (in
+    files, or LOCAL_MAPPINGS) is changed here, under its lock the caller holds; GitHub's other ones only in the
+    commit. Returns {name: (blob, entries taken out)} of the files that had any."""
+    names = [n for n in git('ls-tree', '--name-only', 'origin/main').split() if re.fullmatch(r'mapping-[^/]+\.csv', n)]
+    names += [n for n in LOCAL_MAPPINGS if os.path.exists(n) and n not in names]
+    out = {}
+    for name in names:
+        here = name in files or name in LOCAL_MAPPINGS
+        table = add_video.load_csv(name) if here else pd.read_csv(io.StringIO(git('show', f'origin/main:{name}')))
+        table, taken = without_videos(table, gone)
+        if not taken:
+            continue
+        path = name if here else os.path.join(git('rev-parse', '--absolute-git-dir'), f'forget-{name}')
+        add_video.save_csv(table, path)
+        out[name] = (git('hash-object', '-w', path), taken)
+        if not here:
+            os.remove(path)
+    return out
 
 
 def mapping_base():
@@ -690,7 +752,10 @@ def renumber_ids(df):
 def push_mapping(title='Update mapping.csv: reviewed batches', extra=()):
     """mapping.csv as it is here, with what reached GitHub meanwhile taken in first, pushed to GitHub with the files
     extra (the traffic index job: its log). Returns a message."""
-    with ps.plan_lock(add_video.FILE_PATH):  # not halfway through an Apply
+    with ps.plan_lock(add_video.FILE_PATH), contextlib.ExitStack() as held:  # not halfway through an Apply
+        for n in LOCAL_MAPPINGS:  # the add_video form's file, as commit_to_github may take removed videos out of it
+            if os.path.exists(n):
+                held.enter_context(ps.plan_lock(n))
         git('fetch', '-q', 'origin', 'main')
         df = add_video.load_csv(add_video.FILE_PATH)
         have = {v for cell in df['videos'] for v in add_video._parse_flat_list_cell(cell)}
