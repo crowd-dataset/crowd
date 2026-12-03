@@ -696,8 +696,9 @@ def pull_github_mapping(df, have, base=None, there='origin/main'):
         if not add_video._parse_flat_list_cell(r['videos']) and \
                 (r['locality'], '' if pd.isna(r['state']) else r['state'], r['country']) not in places:
             empty.append(i)
-    if empty:
+    if empty:  # ids 1..n again: its callers save it only when something was taken in (2026-12-03: cb49da93 kept a gap)
         df = df.drop(index=empty).reset_index(drop=True)
+        renumber_ids(df)
     merged_with = blob
     return df, taken
 
@@ -760,7 +761,7 @@ def push_mapping(title='Update mapping.csv: reviewed batches', extra=()):
         df = add_video.load_csv(add_video.FILE_PATH)
         have = {v for cell in df['videos'] for v in add_video._parse_flat_list_cell(cell)}
         df, pulled = pull_github_mapping(df, have)
-        if pulled or renumber_ids(df):
+        if renumber_ids(df) or pulled:
             add_video.save_csv(df, add_video.FILE_PATH)
         body = mapping_changes()
         commit = commit_to_github([MAPPING, *extra], title + (f'\n\n{body}' if body else ''))
@@ -795,9 +796,7 @@ def merge_mapping_files():
             theirs = pd.read_csv(name if name in local else io.StringIO(git('show', f'origin/main:{name}')))
             df, more = add_videos(df, have, theirs, name)
             added += more
-        if pulled:
-            add_video.save_csv(df, add_video.FILE_PATH)
-        if added or renumber_ids(df):
+        if renumber_ids(df) or pulled or added:
             add_video.save_csv(df, add_video.FILE_PATH)
         for name in names:
             shutil.copyfile(add_video.FILE_PATH, name)
