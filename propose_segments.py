@@ -5506,6 +5506,11 @@ NOT_DRIVING_TITLE = re.compile(r'\b(?:walk(?:s|ing|around|about)?|wa(?:king|ling
                                r'|(?:lijn|linie|ligne|l[ií]nea)\s+\d+[a-z]?|tramway|stra(?:ß|ss)enbahn|tranv[ií]a'
                                r'|tramvaj|трамва\w*'
                                r'|funicular|(?:train|cab|railway|rail) (?:ride|view|journey)|trains?|railways?'
+                               # ... London's DLR, Overground and Elizabeth Line by name, a driverless train ("NO
+                               # DRIVER! Front Seat 4K Cinematic HDR DLR: Lewisham to Heron Quays", zaePFwXtR5Q,
+                               # BPxVOrI2VJQ; user, 2026-12-03: "view from train"): no approved title has them; not the
+                               # train emoji (approved Ploiești drives mark stations with them)
+                               r'|DLR|overground|light railway|driverless (?:trains?|metros?|trams?)|elizabeth line'
                                r'|metro (?:ride|journey|line|train|exp)'
                                r'|(?:on|from|by) (?:the |\w+ )?metro(?! area)|riding\b[^|]*\bline)\b', re.I)
 # drones and flights (tam7IqTDBTU: "Downtown Long Beach from above"; of 71 such titles none approved; user,
