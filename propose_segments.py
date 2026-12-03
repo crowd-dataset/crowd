@@ -5565,6 +5565,45 @@ def usual_locality(plan, share=0.5, min_videos=5):
     return loc if n > share * total else None
 
 
+_NAMED_TOWNS = {}
+
+
+def channel_named_town(out_dir, df, country, min_videos=5, share=0.25):
+    """(locality, videos naming it, the channel's videos) of the mapping's town in country that the channel's own
+    titles and descriptions (its *_meta.json in out_dir) name most, when at least min_videos and share of them do and
+    twice as many as the next town; else None. Only a hint for a video naming no place: livenewzealand's
+    Rv5C2sBw9wY ("17 January 2025") names nothing, 22 of its 75 videos say #hamilton (user, 2026-12-03). Taken as the
+    locality it was right for 81% of reviewed such videos, and 4 of 15 of channels with few reviews (travelling
+    channels name home), so it goes in the note only (user, 2026-12-03: "note only")."""
+    if not country:
+        return None
+    key = (out_dir, country, len(df))
+    if key not in _NAMED_TOWNS:
+        names = {}
+        for _, r in df[df['country'] == country].iterrows():
+            for n in [r['locality'], *add_video._parse_flat_list_cell(r.get('locality_aka', ''))]:
+                if len(k := _name_key(n)) >= 4:
+                    names.setdefault(k, r['locality'])
+        rx = re.compile(r'(?<!\w)(' + '|'.join(sorted(map(re.escape, names), key=len, reverse=True)) + r')(?!\w)') \
+            if names else None
+        counts, total = Counter(), 0
+        for path in glob.glob(os.path.join(out_dir, '*_meta.json')):
+            try:
+                with open(path) as f:
+                    meta = json.load(f)
+            except (OSError, ValueError):
+                continue
+            total += 1
+            text = _name_key(f"{meta.get('title') or ''} {meta.get('description') or ''}")
+            counts.update({names[m] for m in rx.findall(text)} if rx else set())
+        _NAMED_TOWNS[key] = (counts, total)
+    counts, total = _NAMED_TOWNS[key]
+    (top, n), *rest = counts.most_common(2) or [(None, 0)]
+    if top and n >= min_videos and n >= share * total and n >= 2 * (rest[0][1] if rest else 0):
+        return top, n, total
+    return None
+
+
 def channel_towns(channel_id, df):
     """[[locality, state, country]] of the channel's videos in the mapping."""
     out = set()
@@ -12489,6 +12528,12 @@ def process_channel(url, country, out_dir, pause_s=15, limit=None, download=True
                 e['locality'], e['guessed'] = list(usual), True
                 p['note'] = (f"{p['note']}; locality {usual[0]}: where nearly all this channel's videos in the "
                              'mapping are (nothing in the title or description names a place: check)').lstrip('; ')
+            elif (hint := channel_named_town(out_dir, df, home[2] if home else
+                                             (title_countries(p['title']) or [None])[0])):
+                # ... else no locality, but the town the channel's other videos name, as a hint (channel_named_town)
+                p['note'] = (f"{p['note']}; nothing in this video names a place, but this channel's titles and "
+                             f"descriptions name {hint[0]} in {hint[1]} of its {hint[2]} videos: set the locality "
+                             '(maybe there)').lstrip('; ')
     # ... and again for a video only that step located: its chapters' villages are looked up around the town its
     # description names ("Glarus Süd" for iAQelX1hQYU's chapters Matt, Elm, Matt, Schwanden; user, 2026-11-29)
     split_chapters([p for p in new if p['video'] in unlocated and len(p.get('entries') or []) == 1
