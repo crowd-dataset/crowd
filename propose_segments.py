@@ -6272,9 +6272,35 @@ BICYCLE_TITLE = re.compile(r'\b(?:cycling|biking|cycle (?:ride|tour)|bicycle|e-?
 NON_MOTOR = {4, 6, 7, 12}  # bicycle, electric scooter, monowheel, scooter (VEHICLE_TYPES)
 
 
+# ... or a ride on a plain "scooter": djordjepetric5841's "Belgrade, riding scooter through the sunny streets of
+# Belgrade" (_uGo5VGiM7k, proposed as a car from the channel's history; user, 2026-12-03: "scooter in title"). Of
+# 16 reviewed such titles 13 were electric scooters (wanderer_youtube's London tours, Belgrade), but "Scooter Ride in
+# Bali" a two-wheeler: where scooters are motor scooters (Southeast Asia and around), when it is "driven"
+# (globalvirtualdrive's "Ho Chi Minh 4K Scooter Driving") it is one (not by 🛵: wanderer_youtube's e-scooter
+# "London Scooter Adventure ... 🛵🎉"). Only a ride: "Scooter rider almost hit by tram" is a scooter seen, and 🛴 or 🛵
+# only with "ride"/"riding" ("Helsinki scooter 🛴 driver is waiting", "delivery Vietnam style! 🛵" are not)
+SCOOTER_RIDE = re.compile(r"\b(?:riding (?:an? |my |the )?scooters?"
+                          r"|scooter (?:rid(?:e|es|ing)|tours?|trips?|adventures?|driv(?:e|es|ing)|pov|commute)"
+                          r"|(?:by|from (?:an?|my|the)|on (?:an?|my|the)|in|en) scooter"
+                          r"|driv(?:e|es|ing) (?:an? |my |the )?scooter)\b", re.IGNORECASE)
+MOTOR_SCOOTER = re.compile(r"\bmotor ?scooter|\bdriv(?:e|es|ing) (?:an? |my |the )?scooter|\bscooter driv"
+                           r"|\b(?:indonesia|bali|jakarta|yogyakarta|lombok|vietnam|viet nam|saigon|ho chi minh"
+                           r"|ha ?noi|hu[eế]|sapa|da ?nang|h[oộ]i an|thailand|bangkok|phuket|chiang mai|koh \w+"
+                           r"|pattaya"
+                           r"|cambodia|phnom penh|siem reap|laos|vientiane|luang prabang|taiwan|taipei|kaohsiung"
+                           r"|philippines|manila|cebu|malaysia|kuala lumpur|penang|myanmar|india|goa|sri lanka"
+                           r"|nepal|maldives|mal[eé])\b", re.IGNORECASE)
+
+RIDE_WORD = re.compile(r'\brid(?:e|es|ing)\b', re.IGNORECASE)
+
+
 def title_vehicle(title):
-    """The VEHICLE_TYPES code a title names (a bicycle, a motorcycle, a bus, a car), else None."""
-    return next((vt for vt, r in VEHICLE_TITLE if r.search(title or '')), None)
+    """The VEHICLE_TYPES code a title names (a bicycle, a motorcycle, a bus, a car, a scooter), else None."""
+    if (vt := next((vt for vt, r in VEHICLE_TITLE if r.search(title or '')), None)) is not None:
+        return vt
+    if SCOOTER_RIDE.search(title or '') or re.search('🛴|🛵', title or '') and RIDE_WORD.search(title):
+        return 3 if MOTOR_SCOOTER.search(title) else 6
+    return None
 
 
 def load_signals(sig_path, title):
