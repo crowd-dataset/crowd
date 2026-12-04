@@ -136,6 +136,13 @@ class BotCheck(RuntimeError):
     """YouTube wants a signed-in session; further requests will fail until it lifts."""
 
 
+# YouTube's rate limit on an account: "Video unavailable. This content isn't available, try again later. Your account
+# has been rate-limited by YouTube for up to an hour" (yt-dlp's wiki link #this-content-isnt-available-try-again-
+# later). A wait like the sign-in check (BotCheck), never a video gone for good: read as "Video unavailable", it left
+# 17,449 videos of 51 channels out on the hub by 2026-12-04, the workers racing through channels in seconds a video
+RATE_LIMIT = re.compile(r"try again later|isnt-available-try-again|rate-limited", re.I)
+
+
 def _yt_dlp(*args, timeout=None, helpers=True):
     """yt-dlp's output; RuntimeError (BotCheck when YouTube asks to sign in) when it fails. timeout (s): stopped
     after that, with the ffmpeg it runs: a clip (--download-sections) goes through ffmpeg, which can wait on a
@@ -192,7 +199,7 @@ def _yt_dlp_here(*args, timeout=None):
             raise RuntimeError(msg) from None
     if proc.returncode:
         msg = (err.strip().splitlines() or [f'yt-dlp exited with {proc.returncode}'])[-1]
-        raise (BotCheck if 'not a bot' in err else RuntimeError)(msg)
+        raise (BotCheck if 'not a bot' in err or RATE_LIMIT.search(err) else RuntimeError)(msg)
     return out
 
 
@@ -12080,7 +12087,8 @@ def process_channel(url, country, out_dir, pause_s=15, limit=None, download=True
             stopped = f'YouTube asks to sign in ({e})'
             break
         except Exception as e:
-            if re.search(r'Video unavailable|Private video|members-only|This video has been removed', str(e)):
+            if re.search(r'Video unavailable|Private video|members-only|This video has been removed', str(e)) \
+                    and not RATE_LIMIT.search(str(e)):  # a rate limit is no video gone (see RATE_LIMIT)
                 # gone for good (removed, private, members only): left out, not retried, no failure
                 plan[vid] = {'video': vid, 'title': '', 'exclude': f'unavailable on YouTube: {str(e)[-120:]}'}
                 touched.append(vid)
