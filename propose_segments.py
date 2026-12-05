@@ -4707,9 +4707,10 @@ def gps_fit(track, df):
     return None
 
 
-def split_gps(p, df, out_dir):
+def split_gps(p, df, out_dir, reach=None):
     """Split an untouched one-group proposal into the localities its GPS overlay passes through. Returns whether
-    it was split."""
+    it was split. reach: the localities the video may be in (title_reach), which the track's signs are checked
+    against first (gps_fit), then all of df."""
     path = os.path.join(out_dir, f"{p['video']}_signals.npz")
     if len(p.get('entries', [])) != 1 or not os.path.exists(path):
         return False
@@ -4719,7 +4720,11 @@ def split_gps(p, df, out_dir):
         return False
     countries = {common.get_iso2_country_code(common.correct_country(c)): c for c in df['country'].dropna().unique()}
     countries.pop(None, None)
-    track = gps_fit(gps_stretches(sig['gps'].tolist()), df)
+    # signs checked by the places the video may be in first: against the whole mapping, Rio read as 22.9, 43.2 lies
+    # 169 km from Afif, Saudi Arabia, within GPS_REACH_KM (passeios_no_rio_com_uber's k9pZ7vezxuo, proposed again with
+    # its overlay as Afif; user, 2026-12-05: "reoffer those videos"); Brazil's nearest is 7 km with both signs flipped
+    track = gps_stretches(sig['gps'].tolist())
+    track = (reach is not None and len(reach) and gps_fit(track, reach)) or gps_fit(track, df)
     if not track:
         return False
     lats, lons = np.radians(df['lat'].astype(float).values), np.radians(df['lon'].astype(float).values)
@@ -12807,8 +12812,8 @@ def process_channel(url, country, out_dir, pause_s=15, limit=None, download=True
     # a drive "from A to B" without chapters passes through A, B and the towns between: split it along its route
     for p in new:
         sig_path = os.path.join(out_dir, f"{p['video']}_signals.npz")
-        split_gps(p, df, out_dir) or split_route(p, df[title_reach(df, in_reach, p.get('drive_title') or p['title'])],
-                                                 home, sig_path)
+        reach = df[title_reach(df, in_reach, p.get('drive_title') or p['title'])]
+        split_gps(p, df, out_dir, reach) or split_route(p, reach, home, sig_path)
         if 'entries' in p:  # road signs read (a drive between towns): their towns noted, with a route or not
             note_signs(p, sign_towns(sig_path, [e['locality'] for e in p['entries'] if e.get('locality')],
                                      df[title_reach(df, in_reach, p['title'])], (p.get('route') or {}).get('path')))
