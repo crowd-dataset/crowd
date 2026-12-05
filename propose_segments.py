@@ -332,6 +332,29 @@ AREA_KM = 80  # the town an area is named after lies this close to the area's mi
 REGION_CITY_POP = 100000  # see youtube_location
 
 
+AREA_FEATURES = ('peninsula', 'island', 'archipelago', 'region', 'state')  # OpenStreetMap kinds of area, no town
+
+
+def _area_feature(name, point):
+    """Whether OpenStreetMap's best match for name within AREA_KM of point is an area that is no settlement (a
+    peninsula, an island, a mountain area, a region): no town of its own to label a location tag with."""
+    deg = AREA_KM / 111
+    found = _nominatim('geocode', name, exactly_one=False, limit=3, language='en', timeout=15, bounded=True,
+                       viewbox=[(max(point[0] - deg, -90), max(point[1] - deg, -180)),
+                                (min(point[0] + deg, 90), min(point[1] + deg, 180))]) or []
+    return bool(found) and _osm_type(found[0].raw) in AREA_FEATURES
+
+
+def _region_key(name):
+    """_name_key of the country or region a location tag names alone, or of the country it names with its continent
+    ("Europe, Greece"; not "Kotor, Montenegro", a town named like its municipality), else None."""
+    keys = [_name_key(x.strip(' .')) for x in re.split(r'[,/|]', name or '') if x.strip(' .')]
+    places = [k for k in keys if k not in CONTINENTS]
+    if len(keys) == 1:
+        return keys[0] if keys[0] in _region_and_country_keys() else None
+    return places[-1] if places and all(k in _country_keys() for k in places) else None
+
+
 def youtube_location(meta, df, home=None):
     """(locality, phrase) of the location an uploader set on YouTube, shown above the comments ("Росток" at 54.09,
     12.10 for SLSCl_BDz4o; user, 2026-11-09: "makes it possible to link it to that locality"): the town at its point
@@ -340,7 +363,9 @@ def youtube_location(meta, df, home=None):
     name, point, found = meta.get('location'), meta.get('location_point'), None
     # (not a country or region alone: "Sweden", "França" put at its middle, a village there; of 2,468 reviewed videos
     # with a location 80% name the reviewer's locality, and most of the wrong ones a country)
-    if name and (key := _name_key((english(name) or name).strip(' .'))) in _region_and_country_keys():
+    # ... nor such names with a continent: "Europe, Greece" at Greece's middle was Paralia (Z9BUjHw-kGg; user,
+    # 2026-12-05: "it is a country"), the last of them the one to go by
+    if name and (key := _region_key(english(name) or name)) is not None:
         # ... but a province named after its city is that city: "Almería" (_JQI9ua08BY, "the road to Malaga,
         # driving into Almeria"; user, 2026-11-29), "Sofia", "Porto": the mapping's city of REGION_CITY_POP+ people of
         # that name (nearest the point, else in the country the title names, else the biggest)
@@ -378,6 +403,12 @@ def youtube_location(meta, df, home=None):
             found = ([r['locality'], r['state'] if isinstance(r['state'], str) else None, r['country']], name)
         else:
             found = (town := place_locality(cores[:1], near, None if point else home)) and (town[0], name)
+    # ... nor another area OpenStreetMap knows by that name near the point, no settlement: a peninsula, an island, a
+    # regional unit ("Halkidiki" at its middle was Simantra for "Halkidiki, Kasandra, hotel Palini - Kalithea -
+    # Kassandria", MLjI93gF_z4; user, 2026-12-04: "Halkidiki is name of peninsulas")
+    # (OpenStreetMap's best match for the name around the point: "Praga" there is Prague, "Novo mesto" the town,
+    # "Cite Sellier" a quarter of Algiers, so they keep their towns; and an island that is its own town keeps it:
+    # "Rottnest Island", "Lady Elliot Island")
     else:
         if point and (h := _osm_reverse(round(point[0], 4), round(point[1], 4))):
             countries = {common.get_iso2_country_code(common.correct_country(c)): c
@@ -385,6 +416,9 @@ def youtube_location(meta, df, home=None):
             countries.pop(None, None)
             if (loc := _hit_locality(h, df, countries, (point[0], point[1]))):
                 found = (loc, name or loc[0])
+        if found and name and _name_key(found[0][0]) != _name_key(name) and _area_feature(name, point) \
+                and not (df['locality'].map(lambda x: _name_key(str(x))) == _name_key(name)).any():
+            return None
         found = found or (place_locality([name], df, home) if name else None)
     named = title_countries(meta.get('title') or '')
     return found if found and (not named or found[0][2] in named) else None
@@ -4558,6 +4592,23 @@ CROSS_WAIT_KMH = 50  # ... and the wait's cars at a median this fast (approved w
 CROSS_FAST_KMH = 90  # a car crossing in front of a waiting car this fast: the wait is sped up (normal: 54 at most)
 
 
+REPEAT_FAST_STEPS = 2.2  # a walker's fastest natural steps a second (see CADENCE_FAST)
+
+
+def repeat_speedup(sig):
+    """Why repeated frames mean a sped-up video, else None: REPEAT_SHARE or more of the frames repeat the one before (a
+    source of a low frame rate, or slowed down) while a walker steps over REPEAT_FAST_STEPS times a second, which
+    nobody walks: sped up, not slowed (uwH3-BTQtsk: 41% repeat, a walker at 2.9; user, 2026-12-05: "sped up"). Of
+    reviewed videos with both read, that one alone; the 3 approved with frames repeating had walkers at 2.1 at most."""
+    rep = float(sig.get('repeat', np.nan))
+    cad = np.asarray(sig.get('cadence', np.zeros((0, 2)))).reshape(-1, 2)
+    if not rep >= REPEAT_SHARE or not len(cad) or cad[:, 1].max() <= REPEAT_FAST_STEPS:
+        return None
+    t, x = cad[cad[:, 1].argmax()]
+    return (f'sped up: {rep:.0%} of the frames repeat the one before and a walker steps {x:.1f} times a second at '
+            f'{int(t) // 60}:{int(t) % 60:02d} (people walk at {REPEAT_FAST_STEPS} at most)')
+
+
 def cross_speedup(sig):
     """Why the cross traffic at a wait says the video is sped up, else None: two cars or more within half a minute
     crossing at CROSS_FAST_KMH or faster (one could be a tracking slip), in a wait whose cars cross at a median of
@@ -5405,7 +5456,7 @@ def video_reason(vid, out_dir, sig_path, meta, plan):
         reason = 'filmed from inside the car: the dashboard fills the picture, not a dashcam view'
     elif pano_view(sheet, meta):
         reason = 'a 360° video: no forward view to cut'
-    elif fast := overlay_speedup(sig):  # the cross traffic is a note: see below
+    elif fast := overlay_speedup(sig) or repeat_speedup(sig):  # the cross traffic is a note: see below
         reason = fast
     else:
         reason = footage_problem(sig)
@@ -6187,7 +6238,22 @@ COUNTRY_ALIASES = {'England': 'United Kingdom', 'Scotland': 'United Kingdom', 'W
                    'Crna Gora': 'Montenegro', 'Crne Gore': 'Montenegro', 'Crnoj Gori': 'Montenegro',
                    'Crnu Goru': 'Montenegro', 'Црна Гора': 'Montenegro',
                    'Bosna i Hercegovina': 'Bosnia and Herzegovina', 'BiH': 'Bosnia and Herzegovina',
-                   'Makedonija': 'North Macedonia', 'Severna Makedonija': 'North Macedonia'}
+                   'Makedonija': 'North Macedonia', 'Severna Makedonija': 'North Macedonia',
+                   # Spain in Spanish: "Viva Espana, drive, the road to Malaga, exiting Cartagena" was München from
+                   # "Malaga" (qjNTZDtbHWY; user, 2026-12-04: "in this batch localities of most cities were wrongly
+                   # offered")
+                   'Espana': 'Spain', 'Espanya': 'Spain',
+                   # Serbian and Croatian names, as their grammar ends them: "Pefkohori - Hanioti, ..., Kassandra,
+                   # Halkidiki, Grcka" was Belgrade from the description's hashtags (nS_jDSkeVZw; user, 2026-12-05)
+                   'Grčka': 'Greece', 'Grcka': 'Greece', 'Grčkoj': 'Greece', 'Grckoj': 'Greece', 'Grčku': 'Greece',
+                   'Grcku': 'Greece', 'Bugarska': 'Bulgaria', 'Bugarskoj': 'Bulgaria', 'Turska': 'Türkiye',
+                   'Turskoj': 'Türkiye', 'Italija': 'Italy', 'Italiji': 'Italy', 'Austrija': 'Austria',
+                   'Austriji': 'Austria', 'Nemačka': 'Germany', 'Nemacka': 'Germany', 'Njemačka': 'Germany',
+                   'Mađarska': 'Hungary', 'Madjarska': 'Hungary', 'Rumunija': 'Romania', 'Albanija': 'Albania',
+                   'Albaniji': 'Albania', 'Španija': 'Spain', 'Spanija': 'Spain',
+                   'Švajcarska': 'Switzerland', 'Švicarska': 'Switzerland', 'Hrvatskoj': 'Croatia',
+                   'Srbiji': 'Serbia', 'Sloveniji': 'Slovenia'}
+# (not "Francuska": a street in Belgrade's centre, "Svetogorska, Makedonska, Francuska", MNcOf_c4AIE)
 
 
 # words that make a country's everyday name part of a place's or a thing's: "Turkey Run", "Turkey Creek", "Turkey Lake
@@ -6195,8 +6261,21 @@ COUNTRY_ALIASES = {'England': 'United Kingdom', 'Scotland': 'United Kingdom', 'W
 ALIAS_NAMED_AFTER = re.compile(r"\s+(?:Run|Creek|Lake|Hills?|Point|Island|Ridge|Hollow|Bay|Neck|Swamp|Knob|Mountains?|"
                                r"Valley|Springs?|Branch|Fork|Pond|Cove|Avenue|Ave|Blvd|Boulevard|Street|St|Sandwich|"
                                r"Club|Farms?|Trot)\b")
+# (and "palata Albanija": a palace in Belgrade, uICl9B7C9wc)
 ALIAS_NAMED_BEFORE = re.compile(r"\b(?:Jardim|Av|Avenida|Rua|Calle|Plaza|Praça|Parque|Vila|Villa|Colonia|Barrio|"
-                                r"New(?:\s+South)?)\.?\s+$", re.IGNORECASE)
+                                r"New(?:\s+South)?|palata)\.?\s+$", re.IGNORECASE)
+
+
+def tag_country(meta):
+    """The country a video's YouTube location tag is, when the tag is only a country's name: "Grčka" for a title of
+    places alone ("Sirtaki time, Xenia plaza, Porto Valitsa, Paliouri, ..., Kassandra, Halkidiki" was Porto, a city
+    the title named, in Portugal: TQX_5X656uQ; user, 2026-12-05)."""
+    # (with its continent: "Europe, Greece", Z9BUjHw-kGg)
+    name = ', '.join(x.strip() for x in re.split(r'[,/|]', (meta or {}).get('location') or '')
+                     if x.strip() and _name_key(x.strip(' .')) not in CONTINENTS)
+    found = title_countries(name) if name else []
+    keys = {_name_key(c) for c in found} | {_name_key(a) for a, c in COUNTRY_ALIASES.items() if c in found}
+    return found[0] if len(found) == 1 and _name_key(name) in keys else None
 
 
 def title_countries(title):
@@ -6671,10 +6750,16 @@ NOT_PLACE_ALONE = {'porsche', 'ferrari', 'lamborghini', 'nissan', 'mazda', 'suba
                    'citroen', 'citroën', 'skoda', 'škoda', 'suzuki', 'lexus', 'maserati', 'bentley', 'mclaren',
                    'bugatti', 'jeep', 'fiat', 'benz', 'mercedes', 'cadillac', 'dodge', 'chrysler', 'buick', 'gmc',
                    'opel', 'cupra', 'dacia', 'infiniti', 'acura', 'polestar', 'byd', 'geely', 'proton', 'perodua',
-                   'lada', 'mahindra', 'toyota', 'honda', 'lincoln', 'ford',
-                   'ramadan', 'ramzan', 'eid', 'lebaran', 'idul', 'fitri', 'adha', 'christmas', 'xmas', 'easter',
-                   'halloween', 'thanksgiving', 'diwali', 'deepavali', 'hanukkah', 'songkran', 'nyepi', 'chuseok',
-                   'holi', 'navratri', 'nowruz'}
+                   'lada', 'mahindra', 'toyota', 'honda', 'lincoln', 'ford'}
+HOLIDAYS = {'ramadan', 'ramzan', 'eid', 'lebaran', 'idul', 'fitri', 'adha', 'christmas', 'xmas', 'easter', 'halloween',
+            'thanksgiving', 'diwali', 'deepavali', 'hanukkah', 'songkran', 'nyepi', 'chuseok', 'holi', 'navratri',
+            'nowruz'}
+NOT_PLACE_ALONE |= HOLIDAYS
+# ... nor with what is seen then after it: "Dyker Heights Christmas Lights" is Dyker Heights, and "Christmas Lights"
+# alone was Bainbridge, where OpenStreetMap knows a feature of that name (owXNXUxD1O0; user, 2026-12-05: "generic
+# phrase that should not have been linked to a specific town")
+HOLIDAY_THINGS = {'lights', 'light', 'market', 'markets', 'parade', 'parades', 'decorations', 'display', 'displays',
+                  'tree', 'trees', 'festival', 'fair', 'eve', 'day', 'celebration', 'celebrations', 'show', 'spirit'}
 
 
 @functools.cache
@@ -6944,7 +7029,7 @@ def chapter_localities(chapters, df, near_home=None, near=None, km=150, first=No
         if loc and isinstance(near_home, ChapterTowns) and not near_home.passes(loc):  # Sale, England on the way
             loc = None  # from Sydney to Melbourne (it then looks the name up near the drive)
         # ... also with its state or country after a comma ("Medina, Texas": ODe2OYlGuP4; user, 2026-10-24)
-        place = re.sub(r",\s*[A-Z][\w'.-]*(?: [A-Z][\w'.-]*){0,2}$", '', place)
+        place = _one_script(re.sub(r",\s*[A-Z][\w'.-]*(?: [A-Z][\w'.-]*){0,2}$", '', place))
         # ... and of two towns side by side the first, else the second: "Gampel / Steg", "Leuk/Susten" (Bs8KDqeeSEE;
         # OpenStreetMap finds no town Leuk near Sion)
         two = re.fullmatch(r"(.+?)\s*/\s*([A-ZÀ-Þ][\w'.-]*(?: [A-ZÀ-Þ][\w'.-]*){0,2})", place)
@@ -7219,7 +7304,10 @@ DEMONYMS = {'american', 'canadian', 'mexican', 'russian', 'german', 'french', 'i
 # words of titles that are no place ("Beautiful Evening Drive", "4K ASMR"); runs of capitalised words without
 # them are looked up as places ("Al Khan Beach", "Jebel Jais Mountain")
 # a continent ("Is Warsaw the Greenest Capital in Europe?" found a Europe in Bydgoszcz: kP-SF8QIlEQ)
-CONTINENTS = {'europe', 'asia', 'africa', 'oceania'}
+CONTINENTS = {'europe', 'asia', 'africa', 'oceania',
+              # ... and their adjectives: "An Adventure in a European Village" was Mariupol (JdfGVt6Vzls; user,
+              # 2026-12-04)
+              'european', 'asian', 'african', 'scandinavian'}
 NOT_PLACE = {'around', 'across', 'through', 'along', 'near', 'inside',
              'drive', 'drives', 'driving', 'beautiful', 'relax', 'relaxing', 'chilled', 'morning', 'afternoon',
              'evening', 'night', 'midnight', 'sunrise', 'sun', 'rise', 'sunset', 'unedited', 'sounds', 'sound',
@@ -7393,6 +7481,14 @@ def place_phrases(text, limit=4):
             continue
         while run and run[-1].lower() in PLACE_JOINERS:
             run.pop()
+        if any(w.lower() in HOLIDAYS for w in run):  # "Dyker Heights Christmas Lights" (HOLIDAY_THINGS)
+            k = len(run)
+            while k and run[k - 1].lower() in HOLIDAY_THINGS:
+                k -= 1
+            if k and run[k - 1].lower() in HOLIDAYS:
+                while k and run[k - 1].lower() in HOLIDAYS:
+                    k -= 1
+                run = run[:k]
         # a word that is also a common one names a place next to "downtown" ("Buffalo Downtown", PhIhzm_NmlQ)
         near_downtown = bool({word, start_after} & {'downtown', 'uptown', 'midtown'})
         # (a town of a word, Reading, is no ordinary word: ordinary)
@@ -7431,8 +7527,10 @@ def place_phrases(text, limit=4):
         # "West" (one of Cameroon's), whose lookup gave Groningen (8zE_cRem2OY, Shetland; user, 2026-10-25)
         if region and region != y and set(region.lower().split()) <= COMPASS_WORDS:
             region = None
+        # (and no name of words that are no place's: "Sirtaki time, D1, Europe, Greece" was Paralia, found for
+        # "Europe, Greece"; Z9BUjHw-kGg; user, 2026-12-05: "it is a country")
         if region:
-            with_state += [x, region]
+            with_state += [x, region] if not all(w in NOT_PLACE for w in x.lower().split()) else [region]
     # a sight's name with a word inside that ends a place's name is the sight: "the Maramures Village Museum"
     # is in Sighetu Marmației, "Maramures" alone a county (7E8ARSyeWZk; user, 2026-10-29)
     with_state += [x for x in re.findall(rf"\b((?:{word} ){{1,3}}(?:{LANDMARKS}))\b", text)
@@ -7706,6 +7804,11 @@ def _osm_town(a):
     return None, None
 
 
+# OpenStreetMap boundaries of nature, no town's (see _osm_place)
+NATURE_BOUNDARIES = {'geomorphological-unit', 'mountain_area', 'protected_area', 'national_park', 'forest', 'natural',
+                     'forest_compartment', 'water_protection_area', 'hazard'}
+
+
 @_remembered
 def _osm_place(phrase, country_codes, near=None, reach_km=None, home=None):
     """(town, region, country code, region code, lat, lon) of an OpenStreetMap feature called phrase in those
@@ -7822,8 +7925,10 @@ def _osm_place(phrase, country_codes, near=None, reach_km=None, home=None):
     # province; user, 2026-10-20: offer no regions or provinces), and an archipelago's or island's is no town
     # either ("Madeira Portugal": cEAPRf_sBNk; user, 2026-10-28: "Madeira is island in Portugal"; of 406 reviewed
     # title places only Maui and Margarita Island change, both changed by the reviewer)
+    # ... nor a mountain range's or a park's: "Carpathian Mountains, Romania" was a locality Carpathian Mountains
+    # (TSX4c9MV6gA; user, 2026-12-05: "generic name of mountains/region")
     if (not town and r.raw.get('class') == 'boundary' and _osm_name(r.raw) != a.get('state')
-            and _osm_type(r.raw) not in PLACE_AREAS | {'country'}):
+            and _osm_type(r.raw) not in PLACE_AREAS | {'country'} and r.raw.get('type') not in NATURE_BOUNDARIES):
         town = _osm_name(r.raw)  # a municipality's own boundary has no town in its address (Little Silver, NJ)
     town = own_unit(town)  # (its own boundary's name, set above)
     # a county or a municipality is no locality ("Suffolk" in "Coram in Suffolk"), and a place OpenStreetMap files
@@ -10314,20 +10419,27 @@ CHAPTER_NOT_STOP = re.compile(r"(?i)\b(?:intro|route|map|road|rd|street|str|st|s
                               r"|\w*(?:weg|straat|stra(?:ss|ß)e|gasse|ulica|caddesi|sokak))\b|\b[A-Z]{1,3}\s?\d+\b")
 
 
+def _one_script(name):
+    """A name written in two scripts, as its Latin one: "Καλά Νερά/Kala Nera" (1CWCiPAoLo8's villages were not read as
+    places, so its drive was offered as two "Municipal unit of Argalasti" and "Volos Municipality"; user, 2026-12-02:
+    use each of those small villages from chapter), also after a dash: "Corinth - Κόρινθος", "Loutraki - Λουτράκι"
+    (AJaiFvbHziA was all Corinth; user, 2026-12-05: "localities in chapters"); a leg "A - B" in one script stays."""
+    for sep in (r'/', r'\s+[-–—]\s+'):  # (the slash first: "Kumanovo/Куманово gas station Lukoil - section A1")
+        if len(two := [x.strip() for x in re.split(sep, name)]) == 2 and all(two) and sum(
+                latin := [all('LATIN' in unicodedata.name(c, '') for c in x if c.isalpha()) for x in two]) == 1:
+            return two[latin.index(True)]
+        if len(two) == 2 and two[0] and two[0] == two[1]:  # ... and "Kala Nera/Kala Nera" as the review page shows
+            return two[0]
+    return name
+
+
 def chapter_place(name):
     """The place a chapter names, as a town is written ("Stanwell Park", "Kućište"), else None: a chapter of ordinary
     words ("Lunch break", "view to Korčula"), of a road or a bridge ("Sea Cliff Bridge", CHAPTER_NOT_STOP) or of a leg
     ("A to B") names none."""
     name = CHAPTER_PREFIX.sub('', str(name).strip()).strip(' .!')
     name = re.sub(r'\s*\([^)]*\)', '', name).strip()
-    # a name in two scripts is the Latin one: "Καλά Νερά/Kala Nera" (1CWCiPAoLo8's villages were not read as places, so
-    # its drive was offered as two "Municipal unit of Argalasti" and "Volos Municipality"; user, 2026-12-02: use each
-    # of those small villages from chapter)
-    if len(two := [x.strip() for x in name.split('/')]) == 2 and all(two) \
-            and sum(latin := [all('LATIN' in unicodedata.name(c, '') for c in x if c.isalpha()) for x in two]) == 1:
-        name = two[latin.index(True)]
-    elif len(two) == 2 and two[0] and two[0] == two[1]:  # ... and "Kala Nera/Kala Nera" as the review page shows it
-        name = two[0]
+    name = _one_script(name)
     if DASH_PLACE.fullmatch(name) and len(name) > 3 and not re.search(r'\s+(?:to|→|->|–|—|-)\s+', name) \
             and not CHAPTER_NOT_STOP.search(name) and not LEG_ROAD.search(name) \
             and not all(ordinary(w) for w in re.split(r"[\s'’-]+", name.lower()) if w):
@@ -12324,6 +12436,7 @@ def process_channel(url, country, out_dir, pause_s=15, limit=None, download=True
                 vehicle_note += (f'; the camera rolls side to side as on a bicycle ({roll:.1f} degrees): check the '
                                  'vehicle')
         named = title_countries(meta['title'])  # "…hacia Carolina, Puerto Rico": not San Juan, Texas
+        named = named or [c for c in [tag_country(meta)] if c]  # ... or the location tag ("Grčka", above)
         # (a title naming countries, none of them the batch's, is not looked up in the batch's: "Norway & Sweden
         # 2023/24 Part 13 Halhjem - Bergen" from a Dutch channel was Bergen, NH, z9to2vtH18k; user, 2026-12-02)
         guess = (transit_city(meta['title'], df)
