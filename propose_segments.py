@@ -6214,6 +6214,19 @@ COUNTRY_ALIASES = {'England': 'United Kingdom', 'Scotland': 'United Kingdom', 'W
                    'Ivory Coast': "Côte d'Ivoire",
                    'Swaziland': 'Eswatini', 'Burma': 'Myanmar', 'East Timor': 'Timor-Leste',
                    'Cape Verde': 'Cabo Verde', 'UAE': 'United Arab Emirates',
+                   # the two Congos by their everyday names, French ones too ("République démocratique du Congo
+                   # Goma Centre ville", JX_e7moqgkE: its "République" was Paris; user, 2026-12-05: "city in
+                   # title"); "Congo" alone may be either
+                   # (not "RDC", "DRC": "RDC raj nagar market | Ghaziabad" is Raj Nagar District Centre, 8jxAwWWfnJ0)
+                   'DR Congo': 'Congo (Democratic Republic)', 'RD Congo': 'Congo (Democratic Republic)',
+                   'Democratic Republic of the Congo': 'Congo (Democratic Republic)',
+                   'Democratic Republic of Congo': 'Congo (Democratic Republic)',
+                   'République démocratique du Congo': 'Congo (Democratic Republic)',
+                   'République Démocratique du Congo': 'Congo (Democratic Republic)',
+                   'Congo-Kinshasa': 'Congo (Democratic Republic)', 'Congo Kinshasa': 'Congo (Democratic Republic)',
+                   # (not "Republic of the Congo": the end of "Democratic Republic of the Congo")
+                   'République du Congo': 'Congo (Congo-Brazzaville)',
+                   'Congo-Brazzaville': 'Congo (Congo-Brazzaville)', 'Congo Brazzaville': 'Congo (Congo-Brazzaville)',
                    # German and Swedish names (FEMFiA4SJF4: "Bratislava Slovakien"; user, 2026-10-17)
                    'Deutschland': 'Germany', 'Tyskland': 'Germany', 'Österreich': 'Austria', 'Österrike': 'Austria',
                    'Schweiz': 'Switzerland', 'Italien': 'Italy', 'Frankreich': 'France', 'Frankrike': 'France',
@@ -6329,7 +6342,7 @@ def title_countries(title):
     # ... else a region of a country of the mapping after a comma names it (see title_region)
     if not found and not pr and (c := title_region(title)):
         found = [c]
-    return found + [c for c in pr if c not in found]
+    return list(dict.fromkeys(found + pr))  # (once each: "Kinshasa - DR Congo" 🇨🇩 names it twice)
 
 
 # a country's own region after a comma, at the end of the place's name, names that country: "Miramar Beach to Panaji
@@ -8147,6 +8160,10 @@ MAJOR_PLACE = 0.65  # OpenStreetMap importance of a city known by its name alone
 CITY_AFTER = re.compile(r'(?i)\s+city(?=\s*(?:,|$))')  # "Marivan City": the word after a town's name
 
 
+# what a country's name says besides its name: "Cayman Islands", "Dominican Republic", "Congo (Democratic Republic)"
+COUNTRY_KIND = re.compile(r'\b(?:Islands?|Republic)\b|\(.*?\)', re.IGNORECASE)
+
+
 def place_localities(phrases, df, home=None, seat=False):
     """([locality, state, country], phrase) for each phrase OpenStreetMap finds in df's countries (and near
     home when known): the mapping locality of the town it lies in ("Al Khan Beach" is in Sharjah), else of its
@@ -8201,6 +8218,12 @@ def place_localities(phrases, df, home=None, seat=False):
     # ... but not with a state of that country ("Ontario Canada")
     phrases = [p for p in phrases if _name_key(p) not in country_names
                or named and common.get_iso2_country_code(common.correct_country(p)) not in codes]
+    # ... nor a country's name without its "Islands" or "Republic", in the countries searched: "Cayman" is the Cayman
+    # Islands, not North Cayman Palms in Bodden Town (5aQFBLwDwNQ: "the soothing pace of Cayman life"; user,
+    # 2026-12-05: "whole country linked to specific place"); a US channel's "Marshall" is still Marshall, Texas
+    short = {k for c in countries.values()
+             if (k := _name_key(COUNTRY_KIND.sub(' ', c))) != _name_key(c) and len(k) >= 4}
+    phrases = [p for p in phrases if _name_key(p) not in short or named]  # ("Norfolk, Virginia" is Norfolk)
     # a state only qualifies the town named with it ("Palmerton, Pennsylvania"): as a place of its own it would
     # be the anchor, or match some "Pennsylvania" road in another town; the town is looked up in it
     regions = [p for p in phrases if _name_key(p) in states]
