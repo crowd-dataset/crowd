@@ -3861,6 +3861,21 @@ def gps_track(video_id, duration, opening=None):
 
 GPS_STREAM_WAITS = (60, 300)  # see gps_track
 
+
+def overlay_signals(video_id, sig, duration, opening=None):
+    """sig's 'gps', 'clock', 'clock_cuts' and 'stamp' from the overlay in the picture (gps_track), when it has one."""
+    gps, clock, stamp = gps_track(video_id, duration, opening)
+    if gps or (gps := ocr_gps(sig)):
+        sig['gps'] = np.array(gps, float)
+        print(f'  GPS overlay: {len(gps)} positions', flush=True)
+    if clock:
+        sig['clock'] = np.array(clock, float)
+        if cuts := refine_clock_cuts(video_id, sig):  # see clock_cuts
+            sig['clock_cuts'] = np.array(cuts, float)
+    if stamp:
+        sig['stamp'] = np.array(stamp, float)
+
+
 # ... only from readings that mark a hemisphere or a latitude (a road sign's or a shop's numbers parse as coordinates
 # too: "01/704504 01/704524", phone numbers on streetslebanon's shops), and at least this many positions
 GPS_MARKED = re.compile(r'(?<![A-Za-z])[NSEW]\s*[:.]?\s*\d|(?i:\blat)')
@@ -5227,7 +5242,8 @@ def light_channel(url):
 def light_steps(path, sig, meta, work_dir, sheet_path):
     """analyse_video's steps for a light channel (LIGHT_CHANNELS), after the motion signals: the contact sheet, the
     parked stops (parked_edges, parking_lots, kerb_stops), an opening or closing title, and day and night
-    (night_scene_track, night_clip_track, light_spots_track). No YOLO, signs, GPS, walking or camera checks."""
+    (night_scene_track, night_clip_track, light_spots_track). No YOLO, signs, walking or camera checks (a GPS overlay
+    and time stamp are read after it: overlay_signals)."""
     duration = meta.get('duration') or len(sig['motion']) / FPS
     contact_sheet(path, duration, sheet_path)
     sig['parked'] = np.array(parked_edges(path, sig, work_dir), float).reshape(-1, 2)
@@ -5263,6 +5279,10 @@ def analyse_video(video_id, out_dir, meta=None, signs=False, keep=False, triage=
         sig['saturation'], sig['lamps'] = dusk_colours(path)
         if light:
             light_steps(path, sig, meta, work_dir, os.path.join(out_dir, f'{video_id}.jpg'))
+            # ... and a GPS overlay and time stamp, which say where the drive is and where footage was cut out
+            # (user, 2026-12-05: passeios_no_rio_com_uber's dashcam prints both; "was it used?"): a few frames of the
+            # stream when the first show neither
+            overlay_signals(video_id, sig, meta.get('duration'))
             segments, notes = night_from_title(*propose(sig), sig, meta.get('title'))
             np.savez_compressed(os.path.join(out_dir, f'{video_id}_signals.npz'), **sig)
             print(step_times_line(time.time() - started), flush=True)
@@ -5356,16 +5376,7 @@ def analyse_video(video_id, out_dir, meta=None, signs=False, keep=False, triage=
         elif not signs and (read := head_signs(video_id, meta.get('duration'),
                                                os.path.join(out_dir, f'{video_id}_head.tmp'))):
             sig['head_signs'] = np.array(json.dumps({str(t): x for t, x in read.items()}))
-        gps, clock, stamp = gps_track(video_id, meta['duration'], texts)
-        if gps or (gps := ocr_gps(sig)):
-            sig['gps'] = np.array(gps, float)
-            print(f'  GPS overlay: {len(gps)} positions', flush=True)
-        if clock:
-            sig['clock'] = np.array(clock, float)
-            if cuts := refine_clock_cuts(video_id, sig):  # see clock_cuts
-                sig['clock_cuts'] = np.array(cuts, float)
-        if stamp:
-            sig['stamp'] = np.array(stamp, float)
+        overlay_signals(video_id, sig, meta['duration'], texts)
         sig['on_bus'] = np.array(title_vehicle(title_text(meta.get('title') or '')) == 1)
         ghost, urban = ghost_run.result() if ghost_run else ghost_now
         if ghost_run and ghost_why and 'out of memory' in ghost_why[0]:  # the GPU was full beside the others
