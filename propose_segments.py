@@ -2335,8 +2335,7 @@ def urban_objects(path):
     buses (few while cars pass: highway driving). YOLO runs in the project's .venv (torch); None without it."""
     if not os.path.exists(YOLO_PYTHON):
         return None
-    r = subprocess.run([YOLO_PYTHON, '-c', URBAN_CODE, path, str(URBAN_EVERY_S)], capture_output=True, text=True,
-                       cwd=HERE)
+    r = gpu_run('YOLO', [YOLO_PYTHON, '-c', URBAN_CODE, path, str(URBAN_EVERY_S)], cwd=HERE)
     counts = [[int(x) for x in line.split()] for line in r.stdout.splitlines() if line.strip()]
     if r.returncode or not counts:
         print(f'  YOLO failed, no rural or highway check: {r.stderr.strip()[-300:]}', flush=True)
@@ -2398,8 +2397,9 @@ def cross_traffic(path, sig, p=PARAMS):
                     if (b - a) / FPS >= CROSS_MIN_STOP_S], key=lambda w: w[0] - w[1])
     if not waits or not os.path.exists(YOLO_PYTHON):
         return np.zeros((0, 3))
-    r = subprocess.run([YOLO_PYTHON, '-c', CROSS_CODE, path, str(CROSS_BUDGET_S['gpu']), str(CROSS_BUDGET_S['cpu']),
-                        ','.join(f'{a:.1f}-{b:.1f}' for a, b in waits)], capture_output=True, text=True, cwd=HERE)
+    spans = ','.join(f'{a:.1f}-{b:.1f}' for a, b in waits)
+    r = gpu_run('YOLO tracking', [YOLO_PYTHON, '-c', CROSS_CODE, path, str(CROSS_BUDGET_S['gpu']),
+                                  str(CROSS_BUDGET_S['cpu']), spans], cwd=HERE)
     if r.returncode:
         print(f'  YOLO tracking failed, no cross traffic check: {r.stderr.strip()[-300:]}', flush=True)
     rows = [[float(x) for x in line.split()] for line in r.stdout.splitlines() if line.strip()]
@@ -2526,8 +2526,7 @@ def walk_cadence(video_id, sig, p=PARAMS):
                 pieces.append(f'{h264}@{a:.1f}')
         if not pieces:
             return []
-        r = subprocess.run([YOLO_PYTHON, '-c', POSE_CODE, *pieces], capture_output=True, text=True, cwd=HERE,
-                           timeout=3600)
+        r = gpu_run('YOLO pose', [YOLO_PYTHON, '-c', POSE_CODE, *pieces], cwd=HERE, timeout=3600)
         return [[float(x) for x in line.split()] for line in r.stdout.splitlines() if len(line.split()) == 2]
     except BotCheck:
         raise
@@ -2606,13 +2605,15 @@ for i, tr in tracks.items():
 """
 
 
-def ghost_and_urban(path, stop=None, why=None):
+def ghost_and_urban(path, stop=None, why=None, retry=True):
     """(ghost times, urban_objects' counts) of one pass over the video. Ghosts: times (s) a road user vanished
     mid-picture: a sure detection, big and well inside the frame, nothing passing in front of it and not found
     again nearby. A dissolve between two scenes fades people out where they stand (Q8iFS6Szcfc at 8:08: a woman on
     a crossing); one false alarm in 6 minutes of approved drives and far ones missed (5ki0IEvsSQI), so a hint only
     (user, 2026-10-11). On a CUDA GPU only (wsl5090, lin5080): elsewhere no ghosts, and urban_objects counts.
-    stop: an Event that ends the pass (nothing found); why: a list given the error of a failed pass."""
+    stop: an Event that ends the pass (nothing found); why: a list given the error of a failed pass. Out of GPU
+    memory it is tried once more (gpu_wait), unless it runs beside the others (stop given: analyse_video then
+    runs it again after them)."""
     if not os.path.exists(YOLO_PYTHON):
         return np.zeros(0), None
     # its progress shown as it goes: two workers sharing wsl5090's GPU took over 45 min for a 40-min video, and
@@ -2632,11 +2633,13 @@ def ghost_and_urban(path, stop=None, why=None):
                 lines.append(line.split())
         failed = proc.wait()
         err.seek(0)
-        if failed:
-            text = err.read().strip()[-300:]
-            if why is not None:
-                why.append(text)
-            print(f'  YOLO tracking failed, no ghost check: {text}', flush=True)
+        text = err.read().strip()[-300:] if failed else ''
+    if failed and retry and stop is None and GPU_OOM.search(text) and gpu_wait('YOLO tracking'):
+        return ghost_and_urban(path, why=why, retry=False)
+    if failed:
+        if why is not None:
+            why.append(text)
+        print(f'  YOLO tracking failed, no ghost check: {text}', flush=True)
     counts = [[int(v) for v in x[1:]] for x in lines if x[:1] == ['U']]
     return (np.array([float(x[1]) for x in lines if x[:1] == ['G']], float),
             np.array(counts, float) if counts and not failed else urban_objects(path))
@@ -2917,15 +2920,44 @@ def _clip_stop():
             proc.wait()
 
 
+def _server_oom(log, since):
+    """Whether a server's log (CLIP_LOG, OCR_LOG) says it ran out of GPU memory after byte since."""
+    try:
+        with open(log, errors='replace') as f:
+            f.seek(since)
+            return bool(GPU_OOM.search(f.read()))
+    except OSError:
+        return False
+
+
+def _log_size(log):
+    try:
+        return os.path.getsize(log)
+    except OSError:
+        return 0
+
+
+CLIP_LOG = os.path.join(tempfile.gettempdir(), 'crowd_clip.log')
+
+
 def _clip_run(ask, paths):
     """CLIP's score of each image file for an ask ({'scenes', 'k' first ones that count, 'prefix'}) from the
-    SCENE_SERVER process, started on first use; None when CLIP is missing or fails."""
+    SCENE_SERVER process, started on first use; None when CLIP is missing or fails. Out of GPU memory: tried once
+    more (gpu_wait)."""
     if not paths or not os.path.exists(YOLO_PYTHON):
         return None
+    since = _log_size(CLIP_LOG)
+    out = _clip_ask(ask, paths)
+    if out is None and _server_oom(CLIP_LOG, since) and gpu_wait('CLIP'):
+        out = _clip_ask(ask, paths)
+    return out
+
+
+def _clip_ask(ask, paths):
     with _CLIP['lock']:
         proc = _CLIP.get('proc')
         if proc is None or proc.poll() is not None:
-            log = open(os.path.join(tempfile.gettempdir(), 'crowd_clip.log'), 'a')
+            log = open(CLIP_LOG, 'a')
             proc = _CLIP['proc'] = subprocess.Popen([YOLO_PYTHON, '-c', SCENE_SERVER], stdin=subprocess.PIPE,
                                                     stdout=subprocess.PIPE, stderr=log, text=True, cwd=HERE)
         try:
@@ -3953,15 +3985,35 @@ for line in sys.stdin:
 _OCR = {'lock': threading.Lock()}
 
 
+OCR_LOG = os.path.join(tempfile.gettempdir(), 'crowd_ocr.log')
+
+
+def _ocr_stop():
+    """End the OCR_SERVER process (started again on its next use), its GPU memory freed for another model."""
+    with _OCR['lock']:
+        if (proc := _OCR.get('proc')) is not None and proc.poll() is None:
+            proc.kill()
+            proc.wait()
+
+
 def _ocr_run(paths, boxes=False):
     """[[texts]] EasyOCR reads in each image file (OCR_SERVER, started on first use), None when it fails; boxes:
-    [[x, y, text, confidence]] each, with the middle of each text in the picture."""
+    [[x, y, text, confidence]] each, with the middle of each text in the picture. Out of GPU memory: tried once
+    more (gpu_wait)."""
     if not paths or not OCR_PYTHON:
         return None
+    since = _log_size(OCR_LOG)
+    out = _ocr_ask(paths, boxes)
+    if out is None and _server_oom(OCR_LOG, since) and gpu_wait('EasyOCR'):
+        out = _ocr_ask(paths, boxes)
+    return out
+
+
+def _ocr_ask(paths, boxes):
     with _OCR['lock']:
         proc = _OCR.get('proc')
         if proc is None or proc.poll() is not None:
-            log = open(os.path.join(tempfile.gettempdir(), 'crowd_ocr.log'), 'a')
+            log = open(OCR_LOG, 'a')
             proc = _OCR['proc'] = subprocess.Popen([OCR_PYTHON, '-c', OCR_SERVER], stdin=subprocess.PIPE,
                                                    stdout=subprocess.PIPE, stderr=log, text=True)
         try:
@@ -5038,15 +5090,52 @@ def triage_video(video_id, out_dir, sig, meta, triage):
 GHOST_BESIDE_MB = 6000  # see analyse_video
 
 
+def _smi():
+    """nvidia-smi's path, None without an NVIDIA GPU."""
+    return shutil.which('nvidia-smi') or next((x for x in ('/usr/lib/wsl/lib/nvidia-smi',) if os.path.exists(x)), None)
+
+
 def gpu_free_mb():
     """Free memory of the GPU (the least free of several) in MB, 0 when nvidia-smi does not say."""
-    smi = shutil.which('nvidia-smi') or next((x for x in ('/usr/lib/wsl/lib/nvidia-smi',) if os.path.exists(x)), None)
+    smi = _smi()
     try:
         out = subprocess.run([smi, '--query-gpu=memory.free', '--format=csv,noheader,nounits'], capture_output=True,
                              text=True, timeout=30, check=False).stdout if smi else ''
         return min(int(x) for x in out.split()) if out.split() else 0
     except (OSError, ValueError, subprocess.TimeoutExpired):
         return 0
+
+
+# a GPU step out of memory beside the other workers' (lin5080: four workers on 16 GB, peaks meeting at night; 39
+# videos analysed without a YOLO, CLIP or EasyOCR check on 2026-12-04/05): tried once more when GPU_RETRY_MB are
+# free (user, 2026-12-05: "wait and retry"), after at most GPU_WAIT_S (under run_channels.py's 45 silent minutes)
+GPU_OOM = re.compile(r'out of memory|ALLOC_FAILED', re.I)
+GPU_RETRY_MB, GPU_WAIT_S = 4000, 900
+
+
+def gpu_wait(what):
+    """Waits for GPU_RETRY_MB free on the GPU (at most GPU_WAIT_S) before what is tried again; False without an
+    NVIDIA GPU (no retry then). This worker's own CLIP and EasyOCR servers are stopped first (started again on
+    their next use), their memory freed."""
+    if not _smi():
+        return False
+    print(f'  {what} ran out of GPU memory: tried again with {GPU_RETRY_MB} MB free', flush=True)
+    _clip_stop()
+    _ocr_stop()
+    end = time.time() + GPU_WAIT_S
+    time.sleep(random.uniform(5, 60))  # workers that failed together do not try again together
+    while gpu_free_mb() < GPU_RETRY_MB and time.time() < end:
+        time.sleep(random.uniform(15, 30))
+    return True
+
+
+def gpu_run(what, cmd, **kw):
+    """subprocess.run(cmd, capture_output=True, text=True, **kw), run once more (gpu_wait) when it ran out of GPU
+    memory."""
+    r = subprocess.run(cmd, capture_output=True, text=True, **kw)
+    if r.returncode and GPU_OOM.search(r.stderr or '') and gpu_wait(what):
+        r = subprocess.run(cmd, capture_output=True, text=True, **kw)
+    return r
 
 
 _PROBED = {}  # video id: [(second, text)] gps_probe read, for gps_track
