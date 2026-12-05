@@ -47,6 +47,7 @@ a.b{display:flex;justify-content:space-between;padding:12px 16px;margin:8px 0;bo
  border-radius:8px;text-decoration:none;color:inherit}
 a.b:hover{background:#f3f6ff;border-color:#68f}
 a.b .rc{display:block;margin-top:3px;color:#8a4b00;font-size:13px}
+a.b .wt{display:block;margin-top:3px;color:#5a5a5a;font-size:13px}
 .n{font-weight:600}.s{color:#666}.done{color:#999}
 p.ok{color:#888;margin:2px 0;font-size:13px}
 table.days{border-collapse:collapse;margin:8px 0 14px;font-size:14px;width:100%;font-variant-numeric:tabular-nums}
@@ -147,7 +148,8 @@ function goPort(p) {
 {% for b in batches %}
 <a class="b" href="/open/{{ b.name }}" target="_blank"><span><span class="n">{{ b.name }}</span>
  <span class="s">{% if b.row %}· row {{ b.row }} {% endif %}· {{ b.state }}</span>
- {%- if b.recheck %}<span class="rc">🔁 {{ b.recheck }}</span>{% endif %}</span>
+ {%- if b.recheck %}<span class="rc">🔁 {{ b.recheck }}</span>{% endif %}
+ {%- if b.wait %}<span class="wt">⏳ {{ b.wait }}</span>{% endif %}</span>
  <span>{{ b.waiting }} of {{ b.proposed }} to review</span></a>
 {% else %}<p>Nothing to review.</p>{% endfor %}
 {% if unapplied %}<h2>✅ Approved, not in the mapping yet
@@ -317,16 +319,17 @@ def index():
             later = set(json.load(f))
     except (OSError, ValueError):
         later = set()
-    rechecked = recheck_open()
+    rechecked, waits = recheck_open(), reanalysing_open()
     for b in batches:
+        b['wait'] = waits.get(b['name'])
         if b['name'] in later:
             b['state'] = 'for later · ' + b['state']
         if b['name'] in rechecked:
             n, why = rechecked[b['name']]
             b['recheck'] = f"{n} video{'s' if n > 1 else ''} offered again to check: {why}"
     # ... and those with the most re-offered videos to check first (user, 2026-12-02: "which one is best to check
-    # next"); a batch for later stays last
-    batches.sort(key=lambda b: (b['name'] in later, -rechecked.get(b['name'], (0,))[0]))
+    # next"); a batch for later stays last, one being analysed again just before it
+    batches.sort(key=lambda b: (b['name'] in later, b['name'] in waits, -rechecked.get(b['name'], (0,))[0]))
     return render_template_string(PAGE, batches=batches, done=done, health=health, cookies=cookies,
                                   unapplied=unapplied, added=load_added(), hm=day_time)
 
@@ -355,6 +358,38 @@ def recheck_open():
                 and not any(g.get('decision') or g.get('applied') for e in p['entries'] for g in e['segments']))
         if n:
             out[name] = (n, x.get('why') or '')
+    return out
+
+
+# videos being analysed again outside the workers (reanalysing.json: {batch: {'videos': [...], 'why': ..., 'where':
+# ...}}), written when such a run starts and its batch taken out by the script that merges it back: a decision made
+# meanwhile keeps the old proposal, so the batch says to wait (user, 2026-12-05: passeios_no_rio_com_uber's 301
+# videos re-analysed with the GPS and clock overlay, and its batch on the hub looked ready to review)
+REANALYSING = os.path.join(rc.ROOT, 'reanalysing.json')
+
+
+def reanalysing_open():
+    """{batch: what to say of its videos still undecided here that are being analysed again}."""
+    try:
+        with open(REANALYSING) as f:
+            marked = json.load(f)
+    except (OSError, ValueError):
+        return {}
+    out = {}
+    for name, x in marked.items():
+        try:
+            with open(os.path.join(rc.ROOT, name, 'plan.json')) as f:
+                plan = json.load(f)
+        except (OSError, ValueError):
+            continue
+        vids = set(x.get('videos') or [])
+        n = sum(1 for p in plan if p['video'] in vids and not any(
+            g.get('decision') or g.get('applied') for e in p.get('entries', []) for g in e['segments']))
+        if n:
+            why = f" ({x['why']})" if x.get('why') else ''
+            where = f" on {x['where']}" if x.get('where') else ''
+            out[name] = (f"{n} video{'s' if n > 1 else ''} being analysed again{why}{where}: wait for them, a "
+                         'decision now keeps the old proposal')
     return out
 
 
