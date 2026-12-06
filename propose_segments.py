@@ -205,14 +205,17 @@ def _yt_dlp_here(*args, timeout=None):
 
 # when YouTube asks a machine to sign in (its cookies signed out: wsl5090's lasted under a day three times,
 # 2026-11-24 to 11-27), its yt-dlp calls run on the first of these that YouTube does not ask, each with its own
-# account's cookies, which never leave their machine (user, 2026-11-28); the files come back by scp. In turn:
-# wired first (lin5080 is on Wi-Fi), never the machine itself (HELPER_NAMES: its host name)
-HELPERS = ('mini', 'wsl5090', 'lin5080')
+# account's cookies, which never leave their machine (user, 2026-11-28); the files come back by scp. Never the
+# machine itself (HELPER_NAMES: its host name). Each call tries them in a random order: with only mini helping, nine
+# workers' videos queued on its Wi-Fi (~1.7 MB/s out, 40 min a 1 GB copy), so lin4080 (wired, the downloader's
+# account) helps too (user, 2026-12-06)
+HELPERS = ('mini', 'lin4080', 'wsl5090', 'lin5080')
 # machines that never ask YouTube themselves, only through a helper, and help none: YouTube signed out wsl5090's
 # cookies within hours on two accounts (oleg five times, bazilinskyy in 3 h on 2026-11-28), so its address is
 # flagged; its calls are spread over the other helpers at random (user, 2026-11-28)
 NO_YOUTUBE = ('wsl5090',)
-HELPER_NAMES = {'TUE018178': 'mini', 'TUE055687': 'wsl5090', 'tue20234844-X870-AORUS-ELITE-WIFI7': 'lin5080'}
+HELPER_NAMES = {'TUE018178': 'mini', 'TUE055687': 'wsl5090', 'tue20234844-X870-AORUS-ELITE-WIFI7': 'lin5080',
+                'TUE036034': 'lin4080'}
 HELPER_DIR = '/tmp/crowd-helper'  # on the helper: one folder per call, deleted after its files are copied
 HELPER_REST_S = 1800  # a helper YouTube asked to sign in too is skipped this long
 _helper_asked = {}  # helper: when YouTube last asked it to sign in
@@ -233,8 +236,7 @@ def _yt_dlp_elsewhere(args, timeout, why):
         args[i] = f'{far}/{name}'
     me = _me()
     hosts = [h for h in HELPERS if h != me and h not in NO_YOUTUBE]
-    if me in NO_YOUTUBE:  # every call goes through a helper: spread them, not all on the first one's account
-        random.shuffle(hosts)
+    random.shuffle(hosts)  # spread the calls: not all on one helper's account and network
     for host in hosts:
         if time.time() - _helper_asked.get(host, 0) < HELPER_REST_S:
             continue
