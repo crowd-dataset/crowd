@@ -5267,6 +5267,9 @@ def light_steps(path, sig, meta, work_dir, sheet_path):
     sig['light'] = np.array(True)
 
 
+SHORT_COPY = 0.9  # of the video's length (its metadata) the analysis' copy holds at least, see analyse_video
+
+
 def analyse_video(video_id, out_dir, meta=None, signs=False, keep=False, triage=None, light=False):
     """Download a low resolution copy, propose segments, write a contact sheet; the copy is deleted, or with keep
     left for the review page (LOCAL_KEPT). signs: also read the road signs (read_signs), for a drive between towns.
@@ -5280,6 +5283,18 @@ def analyse_video(video_id, out_dir, meta=None, signs=False, keep=False, triage=
     stop_ghost, ghost_why = threading.Event(), []
     try:
         sig = signals(path)
+        # a copy cut short (QckcmvWGQIk: 3 of its 20 min, the download ended early; its proposal and contact sheet
+        # had only those, the sheet's other frames black; user, 2026-12-06) is fetched once more, else not analysed
+        for again in (True, False):
+            if (got := len(sig['motion']) / FPS) >= SHORT_COPY * (meta.get('duration') or 0):
+                break
+            if not again:
+                raise RuntimeError(f'the low resolution copy holds {got:.0f} s of the video\'s '
+                                   f'{meta["duration"]:.0f} s, twice')
+            print(f'  the copy holds {got:.0f} s of {meta["duration"]:.0f} s: fetched again', flush=True)
+            os.remove(path)
+            path = download_low_res(video_id, work_dir)
+            sig = signals(path)
         sig['skips'] = skip_events(path)
         sig['skip_norm'] = np.array(skip_norm(path, sig), float).reshape(-1, 2)
         sig['fades'] = fade_events(path)
