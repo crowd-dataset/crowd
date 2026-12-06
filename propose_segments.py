@@ -206,10 +206,10 @@ def _yt_dlp_here(*args, timeout=None):
 # when YouTube asks a machine to sign in (its cookies signed out: wsl5090's lasted under a day three times,
 # 2026-11-24 to 11-27), its yt-dlp calls run on the first of these that YouTube does not ask, each with its own
 # account's cookies, which never leave their machine (user, 2026-11-28); the files come back by scp. Never the
-# machine itself (HELPER_NAMES: its host name). Each call tries them in a random order: with only mini helping, nine
-# workers' videos queued on its Wi-Fi (~1.7 MB/s out, 40 min a 1 GB copy), so lin4080 (wired, the downloader's
-# account) helps too (user, 2026-12-06)
-HELPERS = ('mini', 'lin4080', 'wsl5090', 'lin5080')
+# machine itself (HELPER_NAMES: its host name). Each call tries them in a random order. lin4080 helped for a day
+# (2026-12-06, mini's Wi-Fi being slow for nine workers) but its downloader, on the same account and address, fell
+# from 30 videos an hour to 10 and YouTube began asking lin4080 to sign in: taken out (user, 2026-12-06)
+HELPERS = ('mini', 'wsl5090', 'lin5080')
 # machines that never ask YouTube themselves, only through a helper, and help none: YouTube signed out wsl5090's
 # cookies within hours on two accounts (oleg five times, bazilinskyy in 3 h on 2026-11-28), so its address is
 # flagged; its calls are spread over the other helpers at random (user, 2026-11-28)
