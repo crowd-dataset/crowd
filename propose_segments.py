@@ -217,6 +217,7 @@ NO_YOUTUBE = ('wsl5090',)
 HELPER_NAMES = {'TUE018178': 'mini', 'TUE055687': 'wsl5090', 'tue20234844-X870-AORUS-ELITE-WIFI7': 'lin5080',
                 'TUE036034': 'lin4080'}
 HELPER_DIR = '/tmp/crowd-helper'  # on the helper: one folder per call, deleted after its files are copied
+HELPED_PREFIX = 'crowd_helped_'  # the caller's folder of a whole copy fetched through one (_stream_file)
 HELPER_REST_S = 1800  # a helper YouTube asked to sign in too is skipped this long
 _helper_asked = {}  # helper: when YouTube last asked it to sign in
 HELPER_RUN = ('cd crowd-routine && export PATH="$HOME/crowd-routine/.venv/bin:$HOME/micromamba/envs/crowd/bin:$PATH" '
@@ -270,9 +271,42 @@ def _yt_dlp_elsewhere(args, timeout, why):
     raise why
 
 
+# Copies a killed or stopped batch never deleted (its finally, the caller's rm over ssh): /tmp/crowd-helper on a
+# helper and the callers' /tmp/crowd_helped_* filled mini's disk to 3 GB free (2026-12-06 01:20) and held 110 GB on
+# wsl5090, 54 GB on lin5080 the same day (user: "delete some of the old files when they become not needed"). Swept
+# when untouched this long: a helper's call ends within ~2 h (download, then a copy of at most an hour), a video's
+# analysis reads its copy well within 8 h (a 323-min video took 6 min)
+SWEEP = ((HELPER_DIR, '', 4 * 3600), (tempfile.gettempdir(), HELPED_PREFIX, 8 * 3600))
+_swept = [0.0]
+
+
+def sweep_tmp():
+    """Delete this user's SWEEP folders untouched (no file in them changed) for their time; at most every 10 min."""
+    if time.time() - _swept[0] < 600:
+        return
+    _swept[0] = time.time()
+    for top, prefix, age in SWEEP:
+        try:
+            names = [n for n in os.listdir(top) if n.startswith(prefix)]
+        except OSError:
+            continue
+        for n in names:
+            d = os.path.join(top, n)
+            try:
+                if not os.path.isdir(d) or os.lstat(d).st_uid != os.getuid():
+                    continue
+                newest = max([os.path.getmtime(d)] + [os.path.getmtime(os.path.join(r, f))
+                                                      for r, _, fs in os.walk(d) for f in fs])
+            except OSError:
+                continue
+            if time.time() - newest > age:
+                shutil.rmtree(d, ignore_errors=True)
+
+
 def yt_dlp_for_peer():
     """A helper's side of _yt_dlp_elsewhere: {args, timeout} as JSON on stdin, one JSON line out: {out}, {bot} when
     YouTube asks this machine to sign in too, or {error}."""
+    sweep_tmp()
     req = json.load(sys.stdin)
     if not os.environ.get('YT_DLP_COOKIES') and os.path.exists('cookies.txt'):  # as run_channels.py
         os.environ['YT_DLP_COOKIES'] = 'cookies.txt'
@@ -477,6 +511,7 @@ HD_MARGIN_S = 2  # a section download ends at a key frame near its end: a piece 
 def hd_plan(video_id, upto):
     """Share a 720p download of video_id's first `upto` seconds (None: the whole video) between the steps of
     its analysis; hd_done ends it."""
+    sweep_tmp()
     hd_done(video_id)
     HD[video_id] = {'upto': upto, 'dir': None, 'path': None, 'tried': False, 'lock': threading.Lock()}
 
@@ -3935,7 +3970,9 @@ def _stream_file(video_id):
     it). BotCheck when no helper can."""
     if (path := hd_file(video_id, None)):
         return path
-    d = _STREAM_FILES.setdefault(video_id, tempfile.mkdtemp(prefix='crowd_helped_'))
+    if video_id not in _STREAM_FILES:  # (setdefault made a new empty folder on every call)
+        _STREAM_FILES[video_id] = tempfile.mkdtemp(prefix=HELPED_PREFIX)
+    d = _STREAM_FILES[video_id]
     _yt_dlp('-q', '-f', 'bv*[height<=720][ext=mp4]/bv*[height<=720]', '-o', os.path.join(d, 'v.%(ext)s'),
             _url(video_id), timeout=2 * WHOLE_DOWNLOAD_S)
     return next(os.path.join(d, n) for n in os.listdir(d) if n.startswith('v.'))
