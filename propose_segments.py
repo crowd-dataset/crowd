@@ -6577,8 +6577,9 @@ def title_places(title, df, home):
     if home and any(c != home[2] for c in title_countries(title)):
         home = None
     if not states:
-        return _not_near(place_localities(phrases, df, home, seat=bool(SEAT_WORD.search(title or '')),
-                                          lead=bool(told_countries(title))), title, df)
+        told = told_countries(title)
+        found = place_localities(phrases, df, home, seat=bool(SEAT_WORD.search(title or '')), lead=bool(told))
+        return _not_near(list(found) or (told and misspelt_told(phrases, df, told)) or [], title, df)
     names = {code: name.title() for name, code in add_video.US_STATE_CODES.items() if len(name) > 2}
     if len(states) == 1:
         state = names.get(next(iter(states)))
@@ -8203,6 +8204,30 @@ def _leading_town(phrase, codes, home=None):
             if difflib.SequenceMatcher(None, _name_key(name), _name_key(q)).ratio() >= 0.8:
                 return (name, *h[1:])
     return None
+
+
+def misspelt_told(phrases, df, countries):
+    """[(locality, phrase)] of the mapping locality of the countries a title names (told_countries) that a phrase's
+    words (one to three in a row) misspell, when exactly one: same first letter, spelled at least MISSPELT_RATIO alike
+    ("Equateur Guyaquil Trajet Aéroport" is Guayaquil, zZdk4jk_M1I; "Argentine Périphérie de Buenos Air" is Buenos
+    Aires, Dh4BP4Wn9qQ). As misspelt_places, for the countries named instead of a US state; asked only when nothing
+    else was found."""
+    rows = df[df['country'].isin(countries)]
+    # by its other names too: "Tucuman" is the mapping's San Miguel de Tucuman, also known as Tucumán (f8zkLt5o1nM)
+    names = {_name_key(a): r.locality for r in rows.itertuples() if isinstance(r.locality, str)
+             for a in [r.locality] + ([x.strip() for x in r.locality_aka[1:-1].split(',') if x.strip()]
+                                      if isinstance(r.locality_aka, str) else [])}
+    out = []
+    for ph in phrases:
+        words = ph.split(',')[0].split()
+        grams = {' '.join(words[i:i + n]) for n in (1, 2, 3) for i in range(len(words) - n + 1)}
+        close = {names[m] for g in grams if len(g) >= 5 and not ordinary(g) and _name_key(g) not in _country_keys()
+                 for m in difflib.get_close_matches(_name_key(g), list(names), n=2, cutoff=MISSPELT_RATIO)
+                 if m[:1] == _name_key(g)[:1]}
+        if len(close) == 1:
+            r = rows[rows['locality'] == close.pop()].iloc[0]
+            out.append(([r['locality'], None if pd.isna(r['state']) else r['state'], r['country']], ph))
+    return out
 
 
 def place_localities(phrases, df, home=None, seat=False, lead=False):
