@@ -242,9 +242,40 @@ def drop_local_videos():
         # ... nor copies of its next batch coming in (sync_workers.sync: before its plan)
         if (rc.review_counts(name)[0] or approved > no_place or time.time() - os.path.getmtime(plan) < 3600
                 or time.time() - os.path.getmtime(folder) < 3600):
+            drop_decided_copies(name, folder, plan)
             continue
         shutil.rmtree(folder, ignore_errors=True)
         print(f'{name}: deleted its copies of videos YouTube would not play here', flush=True)
+
+
+def drop_decided_copies(name, folder, plan):
+    """In a batch still under review, delete the copies (ps.LOCAL_KEPT, fetched .mp4) of the videos that need none
+    any more: every segment decided and the approved ones applied, or the video no longer proposed; each copy
+    untouched for an hour. A batch's copies had waited for its last video: 23 GB of decided videos' copies on mini,
+    its disk 94 % full (user, 2026-12-06: "delete some of the old files when they become not needed"). A decision
+    changed later plays from YouTube, or from a copy fetched again on the player's error."""
+    try:
+        with open(plan) as f:
+            videos = {p['video']: p for p in json.load(f) if 'video' in p}
+    except (OSError, ValueError):
+        return
+    freed = 0
+    for f in os.listdir(folder):
+        vid = (f[:-len(ps.LOCAL_KEPT)] if f.endswith(ps.LOCAL_KEPT)
+               else f[:-len('.mp4')] if f.endswith('.mp4') else None)
+        path = os.path.join(folder, f)
+        if vid is None or time.time() - os.path.getmtime(path) < 3600:
+            continue
+        p = videos.get(vid, {})
+        segs = [s for e in p.get('entries', []) for s in e['segments']] if not p.get('exclude') else []
+        if any(not s.get('applied') and s.get('decision') in (None, '', 'approve') for s in segs):
+            continue
+        with contextlib.suppress(OSError):
+            size = os.path.getsize(path)
+            os.remove(path)
+            freed += size
+    if freed:
+        print(f'{name}: deleted {freed / 1e9:.1f} GB of copies of videos decided', flush=True)
 
 
 def approved_unapplied(name):
