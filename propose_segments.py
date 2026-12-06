@@ -6560,7 +6560,8 @@ def title_places(title, df, home):
     if home and any(c != home[2] for c in title_countries(title)):
         home = None
     if not states:
-        return _not_near(place_localities(phrases, df, home, seat=bool(SEAT_WORD.search(title or ''))), title, df)
+        return _not_near(place_localities(phrases, df, home, seat=bool(SEAT_WORD.search(title or '')),
+                                          lead=bool(told_countries(title))), title, df)
     names = {code: name.title() for name, code in add_video.US_STATE_CODES.items() if len(name) > 2}
     if len(states) == 1:
         state = names.get(next(iter(states)))
@@ -8164,7 +8165,30 @@ CITY_AFTER = re.compile(r'(?i)\s+city(?=\s*(?:,|$))')  # "Marivan City": the wor
 COUNTRY_KIND = re.compile(r'\b(?:Islands?|Republic)\b|\(.*?\)', re.IGNORECASE)
 
 
-def place_localities(phrases, df, home=None, seat=False):
+def _leading_town(phrase, codes, home=None):
+    """The town or city OpenStreetMap finds for the first words of a phrase (the longest first; after a country's name
+    that opens it, the rest too), when it is called (nearly) so, else None: see place_localities."""
+    words = phrase.split(',')[0].split()
+    # a country's name opening it is a label: "Haiti Les Cayes Periphery" (uLHQ0j6tbTg)
+    label = next((k for k in (3, 2, 1) if k < len(words) and _name_key(' '.join(words[:k])) in _country_keys()), 0)
+    words = words[label:]
+    for n in range(len(words) - (0 if label else 1), 0, -1):
+        q = ' '.join(words[:n])
+        # (not the end of a longer mapping name: "New York City" comes as "York City", no York, PA, as below)
+        if len(q) < 4 or n == 1 and ordinary(q) or any(m.endswith(' ' + q.lower()) for m in _all_mapping_names()):
+            continue
+        h = _osm_place(q, codes, (home[3], home[4]) if home else None)
+        # (a village too after a country's name: "Belize Hopkins Centre ville", OBweSPgMOAw; OpenStreetMap's "Hopkins
+        # Village" is the title's Hopkins)
+        if not h or h[-1] not in ('city', 'town', *(('village',) if label else ())) or not h[0]:
+            continue
+        for name in (h[0], re.sub(r'\s+(?:Village|Town|City)$', '', h[0], flags=re.IGNORECASE)):
+            if difflib.SequenceMatcher(None, _name_key(name), _name_key(q)).ratio() >= 0.8:
+                return (name, *h[1:])
+    return None
+
+
+def place_localities(phrases, df, home=None, seat=False, lead=False):
     """([locality, state, country], phrase) for each phrase OpenStreetMap finds in df's countries (and near
     home when known): the mapping locality of the town it lies in ("Al Khan Beach" is in Sharjah), else of its
     region when that is a locality ("Jebel Jais" in the Ras Al Khaimah emirate), else that town as a new
@@ -8244,6 +8268,12 @@ def place_localities(phrases, df, home=None, seat=False):
              and not any(n.endswith(' ' + q.split(',')[0].strip().lower()) for n in names)
              and _osm_place(q, codes, (home[3], home[4]) if home else None, 5000 if named else None) or None)
             for p, h in hits]
+    # ... and its first words when the whole is nothing, if they are a town or city of (nearly) that name: "Thimphou
+    # Buddha point" is Thimphu's Buddha Point (dWnMxLVsGBc), "Haiti Les Cayes Periphery" the edge of Les Cayes
+    # (uLHQ0j6tbTg), "Belize Hopkins Centre" the village of Hopkins (OBweSPgMOAw; horsfrontieres' titles; user,
+    # 2026-12-05: "city in title"); not a word of every day ("Grand"). lead: only for a title that opens with its
+    # country (told_countries), as those do: elsewhere "Baltimore/Washington International Airport" was Washington
+    hits = [(p, h or lead and _leading_town(p, codes, home)) for p, h in hits]
     # ... and as written when the name with its state is nothing to OpenStreetMap: "Elmhurst Queens, New York" is
     # not found, "Elmhurst Queens" is New York City (usable keeps such a hit to the state named; NrJkGqKNQfU, user,
     # 2026-10-28: "York" of "New York" had made two states named, so the names were looked up as written)
