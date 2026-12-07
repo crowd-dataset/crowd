@@ -12,6 +12,8 @@ then open http://127.0.0.1:5050. tools/apply_cuts.py applies the candidates mark
 """
 import os
 import sys
+import tempfile
+import threading
 from pathlib import Path
 from datetime import datetime
 from math import floor, ceil
@@ -32,6 +34,11 @@ CLIP_AFTER_SEC = 2
 APP_PORT = 5050
 
 app = Flask(__name__)
+
+# Flask serves requests in parallel threads; two answers sent close together (a double key press, or the automatic
+# "unavailable" skip plus a key) each rewrote cut_times.csv at the same time and corrupted it (a row split in two,
+# and a block of NUL bytes that wiped about 3,200 rows). Every request now reads and writes the file under this lock.
+TABLE_LOCK = threading.Lock()
 
 
 HTML = """
@@ -320,11 +327,22 @@ function markUnavailableAndSkip(errorCode) {
     }, 1200);
 }
 
-document.getElementById("reviewForm").addEventListener("submit", function () {
+let sent = false;
+
+document.getElementById("reviewForm").addEventListener("submit", function (event) {
+    if (sent) {
+        event.preventDefault();  // a double click must not send the same answer twice
+        return;
+    }
+    sent = true;
     submitted = true;
 });
 
 document.addEventListener("keydown", function (event) {
+    if (submitted || event.repeat) {
+        return;  // one answer per candidate: a second key press would send a second save
+    }
+
     const tag = document.activeElement.tagName.toLowerCase();
 
     if (["input", "textarea", "select"].includes(tag)) {
@@ -387,8 +405,19 @@ def parse_csv_file_name(csv_file):
 
 
 def save_table(df):
+    """Write the table atomically: to a temporary file next to it, then rename it over cut_times.csv."""
     OUTPUT_CSV.parent.mkdir(parents=True, exist_ok=True)
-    df.to_csv(OUTPUT_CSV, index=False)
+    fd, tmp = tempfile.mkstemp(prefix=".cut_times.", suffix=".csv", dir=OUTPUT_CSV.parent.resolve())
+    try:
+        with os.fdopen(fd, "w", newline="") as f:
+            df.to_csv(f, index=False)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, OUTPUT_CSV)
+    except BaseException:
+        if os.path.exists(tmp):
+            os.remove(tmp)
+        raise
 
 
 def load_table():
@@ -494,6 +523,11 @@ def make_youtube_url(video_id, clip_start_sec):
 
 @app.route("/", methods=["GET", "POST"])
 def review():
+    with TABLE_LOCK:
+        return _review()
+
+
+def _review():
     df = load_table()
 
     if request.method == "POST":
@@ -509,6 +543,9 @@ def review():
 
         if is_correct not in allowed_answers:
             return "Invalid answer", 400
+
+        if row_index not in df.index:  # df.at would append an empty row with only the answer in it
+            return redirect(url_for("review"))
 
         df.at[row_index, "is_correct"] = is_correct
         df.at[row_index, "notes"] = notes
