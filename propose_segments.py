@@ -7757,11 +7757,21 @@ def _osm_name(raw):
     return _osm_names(raw.get('name') or (raw.get('display_name') or '').split(',')[0])[0]
 
 
+# what OpenStreetMap writes in brackets after a name to tell it from a namesake: the kind of place ("Lajkovac (Town)"
+# beside the village "Лајковац (село)": ecGzYawTtbc; user, 2026-12-06: "why add Town"), a part ("Poya (partie nord)",
+# a US census "(balance)") or a region's code ("Kandalama (WP)", "Pale Municipality (RS)"); not a name's own bracket
+# ("Frankfurt (Oder)", "Halle (Saale)")
+NAME_NOTE = re.compile(r'\s*\((?:town|city|village|municipality|borough|balance|partie (?:nord|sud|est|ouest)|'
+                       r'(?:north|south|east|west)(?:ern)? part|grad|selo|varo[sš]|naselje|град|село|варош|насеље|'
+                       r'[A-Z]{2,3})\)$', re.IGNORECASE)
+
+
 def _osm_names(name):
     """[the name to use, its other names] of an OpenStreetMap name: "Gùspini/Guspini" and "Arcidanu/San Nicolò
     d'Arcidano" are a town in Sardinian and Italian, offered for review as one name (XaKu6rRJEBw; user, 2026-11-19:
     "choose one and add the other one to locality_aka"). The one the mapping has, else the last: the country's own
-    language comes last ("Donostia/San Sebastián", "Alacant/Alicante")."""
+    language comes last ("Donostia/San Sebastián", "Alacant/Alicante"). Without a bracket saying which (NAME_NOTE)."""
+    name = NAME_NOTE.sub('', name) if name else name
     # (not inside brackets: "Area B (South Fraser Canyon/Sunshine Valley)" is one name)
     parts = [x for x in re.split(r'\s*/\s*', name or '') if x.strip()] if '(' not in (name or '') else []
     if len(parts) < 2:
@@ -8210,6 +8220,7 @@ def ay_as_ai(phrase):
 
 OWN_NAME_PLACE = 0.4  # ... and of a town found by its name alone at the other end of such a drive
 MINOR_PLACE = 0.1  # see place_localities
+OWN_TOWN_KM = 15  # see place_localities
 MAJOR_PLACE = 0.65  # OpenStreetMap importance of a city known by its name alone: Atlanta 0.75, Brooklyn 0.74
 
 
@@ -8376,6 +8387,13 @@ def place_localities(phrases, df, home=None, seat=False, lead=False):
             hits = [(p, big if (big := _osm_place(p, codes, None, None, home[3:5])) and big[0]
                      and big[-1] in ('town', 'city')
                      and _name_key(big[0]) == _name_key(p.split(',')[0]) else h) for p, h in hits]
+        # ... and a town or city of exactly the name right by a place named otherwise that was found for it near
+        # home: there "Čelinac" was the village of Miloševo, in Čelinac's municipality, which then counted for Banja
+        # Luka; the town of Čelinac lies 4 km from it (XdhJJfPa9A0; user, 2026-12-06: "Čelinac is a separate town")
+        hits = [(p, big if h and h[0] and _name_key(h[0]) != _name_key(p.split(',')[0])
+                 and (big := _osm_place(p, codes, None, None, home[3:5])) and big[0] and big[-1] in ('town', 'city')
+                 and _name_key(big[0]) == _name_key(p.split(',')[0]) and _km(h[4], h[5], big[4], big[5]) <= OWN_TOWN_KM
+                 else h) for p, h in hits]
     if len(named) == 1 and 'US' in codes:
         # GeoNames only where OpenStreetMap found the name somewhere else (Johnson City: a hamlet 100 km away);
         # a borough's two centres can lie 5-10 km apart (the Bronx, Brooklyn: both in New York City)
@@ -8933,6 +8951,13 @@ _DASH_TOWN = rf"([{CAPITALS}][\w'’.-]*(?: [{CAPITALS}][\w'’.-]*){{0,3}})(?:\
 # 2026-11-13: "title shows drive between 2 localities"), "Aix en Provence", "Stratford upon Avon"
 _JOIN = r"(?:de|del|della|di|da|do|dos|das|du|des|la|le|les|el|en|sur|upon|am|an|im|y)"
 _NAME = r"[A-Z][\w'’.-]*(?: (?:" + _JOIN + r" )?[A-Z][\w'’.-]*){0,3}"  # a place's name in a drive's title
+# a title that says in Bosnian, Croatian or Serbian that it is driven ("vožnja autom", "regionalni put R420"), or opens
+# with the road or the drive ("Put Kaluđerica - Petrovo", "Vožnja Banja Vrućica - Teslić")
+_DRIVEN_SH = (r"(?:^(?i:put|vo[žz]nja)\s+|\b(?i:vo[žz]nj[aeiu]|autom(?:obilom)?|auto-?put|autocest[aei]|"
+              r"(?:magistraln|regionaln|državn|drzavn|lokaln)i\s+put)\b|вожњ)")
+# the towns a title opens with, a stop between them maybe, before a comma: "Cvetke (Kraljevo) - Mrčajevci - Čačak, ..."
+_OPEN_PAIR = (r"(?:(?i:put|vo[žz]nja)\s+)?" + _DASH_TOWN + r"(?:\s+[-–—]\s+" + _DASH_TOWN.replace('(', '(?:', 1)
+              + r")*?\s+[-–—]\s+" + _DASH_TOWN + r"(?=\s*,)")
 FROM_TO = (re.compile(r"\bfrom\s+(.+?)\s+to(?:wards?)?\s+(.+?)" + _END, re.I),
            # without "from": "Driving Lincoln to Hickman, Nebraska" (yQbYiSKgB-I), "Ashland to Waterloo Drive Tour"
            # ... also "4K POV Drive: Fremont to Downtown Omaha, Nebraska" (iSMg2dH2uuA: a colon after the word)
@@ -10120,6 +10145,37 @@ def channel_pair(title, plan, vid):
             else:
                 other += 1
     return m.groups() if both > other else None
+
+
+OPEN_PAIR = re.compile('^' + _OPEN_PAIR)
+OPEN_PAIR_DRIVEN = re.compile(rf"^(?:{_DRIVEN_SH}|(?=.*{_DRIVEN_SH}))" + _OPEN_PAIR)
+
+
+def open_pair(title, plan, codes=()):
+    """(A, B) of a drive between two towns a title opens with, before a comma, else None: the title says in Bosnian,
+    Croatian or Serbian that it is driven, the towns after a road ("Put") maybe, and a stop between them ("Put
+    Kaluđerica - Petrovo, Ozren, septembar 2023.", 0yvoSAPd6JM), or says nothing of driving ("Kuzmin - Sremska
+    Rača, Srem, Srbija", gTKo0wLb6Ts) while most of the channel's titles opening so say they are driven (558 of
+    djurobrzi7824's 744; user, 2026-12-06: "many videos for this channel have such titles"). In English such a title
+    is mostly a sight and its town ("Alexander Nevsky Square - Sofia, Bulgaria"). Not when a town or city of those
+    countries (codes) follows: two parts of it ("Slavija - Sava Centar, Beograd", "Klašnice - Trn, Banja Luka 4K";
+    10 of the channel's 92 reviewed such titles were placed in other towns, among them Vinkovci for Belgrade)."""
+    if not (m := OPEN_PAIR.search(title or '')) or any(r.search(title) for r in FROM_TO):
+        return None
+    if not OPEN_PAIR_DRIVEN.search(title):
+        opening = [q.get('title') or '' for q in plan.values() if OPEN_PAIR.search(q.get('title') or '')]
+        if sum(bool(OPEN_PAIR_DRIVEN.search(t)) for t in opening) * 2 <= len(opening):
+            return None
+    named = {_name_key(c) for c in title_countries(title)}
+    for part in title[m.end():].split(',')[1:4]:
+        part = re.split(r'\s+\d+K\b', part)[0].strip()
+        if not part or not part[0].isupper() or _name_key(part) in named:
+            continue
+        # the town itself, not a feature called so in one ("Krajina" is a shop in Banja Luka, "Dalmacija" a hotel)
+        if codes and (h := _osm_place(part, tuple(codes))) and h[-1] in ('town', 'city') \
+                and (_name_key(h[0]) == _name_key(part) or h[-2] >= 0.3):
+            return None
+    return m.groups()
 
 
 def split_pair(p, df, home):
@@ -11790,6 +11846,22 @@ def one_end_city(title, df, home=None):
 IN_PLACE = re.compile(r"\b(?:in|en) (?:the )?([A-Z][\w'’.-]*(?: [A-Z][\w'’.-]*){0,3})\s*(?:,|$)")
 
 
+# Cyrillic in the Latin letters of Serbia, Bosnia and North Macedonia, not the English transliteration of CYRILLIC
+CYRILLIC_SR = {**CYRILLIC, 'ч': 'č', 'ш': 'š', 'ж': 'ž', 'ђ': 'đ', 'ћ': 'ć', 'џ': 'dž', 'ц': 'c', 'х': 'h', 'ѓ': 'gj',
+               'ќ': 'kj', 'ѕ': 'dz'}
+
+
+def title_spelling(name, title):
+    """The title's own spelling in Latin letters of a town OpenStreetMap names in Cyrillic only: "Сремска Рача" is
+    the "Sremska Rača" of "Kuzmin - Sremska Rača, Srem, Srbija" (gTKo0wLb6Ts; user, 2026-12-06), else None."""
+    if not name or not title:
+        return None
+    key, n = _name_key(''.join(CYRILLIC_SR.get(c.lower(), c) for c in name)), len(name.split())
+    words = re.findall(r"[^\W\d_][\w'’.-]*", title)
+    return next((' '.join(words[i:i + n]) for i in range(len(words) - n + 1)
+                 if key and _name_key(' '.join(words[i:i + n])) == key), None)
+
+
 def not_latin(name):
     """Whether a name has letters of another script than Latin (Chinese, Arabic, Cyrillic); a modifier letter such
     as the okina of Faʻaʻā is neither."""
@@ -12622,6 +12694,10 @@ def process_channel(url, country, out_dir, pause_s=15, limit=None, download=True
         # ... "Sandsend to Whitby" (tol0zRsUB9A; user, 2026-10-28)
         if not any(r.search(english_states(dt)) for r in FROM_TO) and (legs := chapter_legs(video_chapters(meta))):
             dt = f'from {legs[0][2]} to {legs[-1][3]}'
+        # ... and a drive between two towns a title opens with (open_pair)
+        if not any(r.search(english_states(dt)) for r in FROM_TO) and (pair := open_pair(
+                meta['title'], plan, {c for c in map(_iso2, [country, *title_countries(meta['title'])]) if c})):
+            dt = 'from {} to {}'.format(*pair)
         plan[vid] = ({
             'video': vid, 'title': meta['title'], 'analysed': analysed,
             **({'drive_title': dt} if dt != meta['title'] else {}),
@@ -12701,8 +12777,14 @@ def process_channel(url, country, out_dir, pause_s=15, limit=None, download=True
             # or "Little Tokyo" are not trips abroad. Then the description, where "from Los Angeles to Ensenada"
             # names two places and so decides nothing
             # a country the title names is in reach however far ("…en Adjuntas, Puerto Rico" from New York)
-            reach = in_reach | df['country'].isin(title_countries(p['title']))
-            found = _title_locality(p['title'], df[reach & (df['country'] != country)], exact_case=True)
+            # ... and first: "Kuzmin - Sremska Rača, Srem, Srbija" is in Serbia, its Srem (a region) no Śrem in
+            # Poland, where the channel had filmed (gTKo0wLb6Ts; user, 2026-12-06: "Serbia"); elsewhere only when
+            # nothing is found there (of 4,413 reviewed titles naming a country, 85 more located right; looking
+            # there only lost 8: "Egejska Makedonija" is in Greece, "Jersey City" in New Jersey, "KSA" unread)
+            named = title_countries(p['title'])
+            reaches = ([df['country'].isin(named)] if named else []) + [in_reach]
+            found = next(filter(None, (_title_locality(p['title'], df[r & (df['country'] != country)], exact_case=True)
+                                       for r in reaches)), None)
             if found and home and not abroad_is_nearest(found, df, home, country):
                 found = None
             # ... nor a town named like a state of the channel's country, its own state or country unnamed: "Village
@@ -12970,6 +13052,12 @@ def process_channel(url, country, out_dir, pause_s=15, limit=None, download=True
                          if re.search(rf'\b{re.escape(name)}\b|,\s*{code}\b', p['title'] or '', re.I)}
                 if named and (loc[1] in named or home[1] not in named):
                     continue
+                # ... and a title naming the town's country, not home's, means that country: "Rijeka, vožnja autom
+                # kroz grad, Kvarner, Hrvatska" is Rijeka, Croatia, not the Rijeka near Banja Luka (jW6Y45dG6jE; user,
+                # 2026-12-06: "city in title"). Of 20 reviewed videos this rule moved so, 5 were approved in the
+                # country named (4 Rijeka, Monaco), none near home, the other 15 rejected
+                if loc[2] != home[2] and loc[2] in title_countries(p['title']):
+                    continue
                 if near_context(row, p, e, df):
                     continue
                 if iso2 and _place_near(loc[0], iso2, home[3], home[4]):
@@ -13019,7 +13107,9 @@ def process_channel(url, country, out_dir, pause_s=15, limit=None, download=True
     for p in new:  # a state or town only in another script is not offered (s4w6a0_vGfQ: Chenjia Village, 浙江省;
         # user, 2026-10-30: "don't offer names of localities and states in local language"); Faʻaʻā is fine
         for e in p.get('entries', []):
-            if (loc := e.get('locality')) and not_latin(loc[0]):
+            if (loc := e.get('locality')) and not_latin(loc[0]) and (own := title_spelling(loc[0], p.get('title'))):
+                e['locality'] = [own, None if not_latin(loc[1]) else loc[1], loc[2]]  # as the title writes it
+            elif loc and not_latin(loc[0]):
                 p['note'] = f"{p.get('note') or ''}; locality {loc[0]} left out (not in Latin letters)".lstrip('; ')
                 e['locality'] = None
             elif loc and not_latin(loc[1]):
@@ -14687,6 +14777,13 @@ def localities_route(p, plan_dir, mapping):
     if os.path.exists(sig_path):
         with np.load(sig_path) as z:
             gps = np.asarray(z['gps']).reshape(-1, 3) if 'gps' in z else gps
+    # with the signs split_gps placed its towns by (gps_fit): passeios_no_rio_com_uber's overlay read without its
+    # minus signs put Rio's track in Saudi Arabia (kZkUHpCBmtI; user, 2026-12-06: "map shows locations not in Brazil")
+    if len(gps):
+        track = [tuple(x) for x in gps.tolist()]
+        fit = gps_fit(track, mapping[mapping['country'].isin({e['locality'][2] for e in entries})]) \
+            or gps_fit(track, mapping)
+        gps = np.asarray(fit).reshape(-1, 3) if fit else np.zeros((0, 3))
     stops, seen = [], set()
     for e in entries:
         name = e['locality'][0]
