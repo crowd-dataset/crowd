@@ -2389,7 +2389,8 @@ import sys, cv2, torch
 from ultralytics import YOLO
 """ + URBAN_COUNT + """
 model, cap = YOLO('yolo11x.pt'), cv2.VideoCapture(sys.argv[1])
-device = 'mps' if torch.backends.mps.is_available() else 'cpu'  # the Mac's GPU: 3x faster, far less battery
+device = 'cuda' if torch.cuda.is_available() else 'mps' if torch.backends.mps.is_available() else 'cpu'  # (mps: the
+# Mac's GPU, 3x faster, far less battery)
 step = max(1, round(cap.get(cv2.CAP_PROP_FPS) * float(sys.argv[2])))
 for f in range(0, int(cap.get(cv2.CAP_PROP_FRAME_COUNT)), step):
     cap.set(cv2.CAP_PROP_POS_FRAMES, f)
@@ -5286,8 +5287,9 @@ def light_channel(url):
 def light_steps(path, sig, meta, work_dir, sheet_path):
     """analyse_video's steps for a light channel (LIGHT_CHANNELS), after the motion signals: the contact sheet, the
     parked stops (parked_edges, parking_lots, kerb_stops), an opening or closing title, and day and night
-    (night_scene_track, night_clip_track, light_spots_track). No YOLO, signs, walking or camera checks (a GPS overlay
-    and time stamp are read after it: overlay_signals)."""
+    (night_scene_track, night_clip_track, light_spots_track), and YOLO's count of road users for the rural and highway
+    stretches (urban_objects). No ghosts, signs, walking or camera checks (a GPS overlay and time stamp are read
+    after it: overlay_signals)."""
     duration = meta.get('duration') or len(sig['motion']) / FPS
     contact_sheet(path, duration, sheet_path)
     sig['parked'] = np.array(parked_edges(path, sig, work_dir), float).reshape(-1, 2)
@@ -5301,6 +5303,10 @@ def light_steps(path, sig, meta, work_dir, sheet_path):
     lit = np.array(light_spots_track(path, meta.get('duration')), float).reshape(-1, 3)
     sig['spots'], sig['lamp_spots'] = lit[:, :2], lit[:, [0, 2]]
     sig['on_bus'] = np.array(title_vehicle(title_text(meta.get('title') or '')) == 1)
+    # (a drive between towns has highway between them: yUVgstSYROU, "Annaba elkala", was 101 min of Annaba with a
+    # highway in the middle; user, 2026-12-07: "highway stretch in the middle and urban areas at the start and end")
+    if (urban := urban_objects(path)) is not None:
+        sig['urban'], sig['street'] = urban[:, 0], urban[:, 1]
     sig['light'] = np.array(True)
 
 
@@ -9298,6 +9304,9 @@ def drive_ends(title, df, home=None, new_ok=False):
     # meant ("from Plains to Hughestown": Plains Township next to Hughestown, not a Plains in New Jersey)
     pairs = [(x, y) for x in (a, b and place(first, b[4:6], 60))
              for y in (b, a and place(last, a[4:6], 60)) if x and y]
+    # ... of places in towns: near El Kala something called Annaba lies in no town, 18 km from the city, and the drive
+    # "from Annaba to El Kala" was not split (yUVgstSYROU; user, 2026-12-07: "drive between 2 localities")
+    pairs = [(x, y) for x, y in pairs if x[0] and y[0]] or pairs
 
     def in_state(hit, o):  # in the end's own state, else in one the title names; a hit whose address has no state
         # was looked for in it already (Japan's prefectures: "Minokamo to Yaotsu,Gifu,Japan", qBRUPhoFeTQ; user,
@@ -10176,6 +10185,38 @@ def open_pair(title, plan, codes=()):
                 and (_name_key(h[0]) == _name_key(part) or h[-2] >= 0.3):
             return None
     return m.groups()
+
+
+SECOND_TOWN_KM = 50  # see second_town
+
+
+def second_town(title, locality, codes):
+    """A town or city of those countries (codes) the title names right after its locality, before the country, at
+    least SECOND_TOWN_KM from it: where a drive from the locality goes ("Annaba elkala Algeria": El Kala, 61 km;
+    yUVgstSYROU, user, 2026-12-07: "drive between 2 localities"), else None. One or two words, lower case or run
+    together too ("elkala"); nearer ones the reviewer approved as the locality ("Annaba Besbes Algeria", 23 km;
+    Zerizer 24, Draa Errich 22, Bouteldja 41: user, 2026-12-07, 50 km+ only)."""
+    if not locality or not codes:
+        return None
+    head = re.split(r'\s+[-–—|]\s+|[,#|(]', title or '')[0].split()
+    n = len(locality[0].split())
+    if len(head) < n + 2 or _name_key(' '.join(head[:n])) != _name_key(locality[0]) \
+            or not title_countries(head[-1]):
+        return None
+    words = head[n:-1]
+    if not 1 <= len(words) <= 2 or (h0 := _osm_place(locality[0], tuple(codes))) is None:
+        return None
+    phrase = ' '.join(words)
+    if title_countries(phrase):  # "Valladolid Mexico 🇲🇽" names no Mexico City
+        return None
+    joined = re.sub(r'^(e[lnr]|al)(?=\w{3})', r'\1 ', phrase, flags=re.IGNORECASE)  # "elkala": El Kala
+    for p in [phrase] + ([joined] if len(words) == 1 and joined != phrase else []):
+        # (OpenStreetMap names some in two scripts: "El Kala القالة")
+        if (h := _osm_place(p, tuple(codes))) and h[-1] in ('town', 'city') and h[0] \
+                and _name_key(p) == _name_key(name := ' '.join(w for w in h[0].split() if not not_latin(w))) \
+                and _km(h0[4], h0[5], h[4], h[5]) >= SECOND_TOWN_KM:
+            return name
+    return None
 
 
 def split_pair(p, df, home):
@@ -12698,6 +12739,10 @@ def process_channel(url, country, out_dir, pause_s=15, limit=None, download=True
         if not any(r.search(english_states(dt)) for r in FROM_TO) and (pair := open_pair(
                 meta['title'], plan, {c for c in map(_iso2, [country, *title_countries(meta['title'])]) if c})):
             dt = 'from {} to {}'.format(*pair)
+        # ... or from the locality to a far town the title names after it ("Annaba elkala Algeria": second_town)
+        if not any(r.search(english_states(dt)) for r in FROM_TO) and locality and (
+                far := second_town(meta['title'], locality, {c for c in [_iso2(locality[2])] if c})):
+            dt = f'from {locality[0]} to {far}'
         plan[vid] = ({
             'video': vid, 'title': meta['title'], 'analysed': analysed,
             **({'drive_title': dt} if dt != meta['title'] else {}),
