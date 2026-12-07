@@ -7856,6 +7856,37 @@ def far_district(title, loc, df):
     return [m.group(1), loc[1], loc[2]] if _km(float(row['lat']), float(row['lon']), *at) >= DISTRICT_KM else None
 
 
+TOWN_BEFORE_KM = (3, 50)  # see town_before
+TOWN_BEFORE_MAX_POP = 50000  # see town_before
+
+
+def town_before(title, loc, df):
+    """[town, state, country] when the title writes a town or village just before the locality's name ("Ipsos Corfu":
+    Ipsos, a village on Corfu 14 km from its town; keldHgLY_GQ, user, 2026-12-07: "Ipsos is the name of town"): a
+    settlement OpenStreetMap knows by that very name, TOWN_BEFORE_KM from the locality's mapping point (nearer: a
+    part of it; farther: a namesake), of a locality under TOWN_BEFORE_MAX_POP people, else None. A big city's
+    suburbs and villages are approved under it: of 1,842 reviewed titles so written, without that limit 4 right (also
+    Zaostrog, Makarska) and 32 wrong (Bronxville, New York; Hampstead, London; Debeljaci, Banja Luka; the smallest
+    Council Bluffs, 63k); with it 3 right, none wrong."""
+    if not loc:
+        return None
+    m = re.search(rf"(?<![\w'])((?:[A-Z][^\W\d_]+\s+)?[A-Z][^\W\d_]{{2,}})[\s,]+{re.escape(loc[0])}(?!\w)",
+                  title or '')
+    if not m or (row := add_video.get_existing_locality_row(df, *loc)[1]) is None or not (cc := _iso2(loc[2])) \
+            or float(pd.to_numeric(row.get('population_locality'), errors='coerce') or 0) >= TOWN_BEFORE_MAX_POP:
+        return None
+    words = m.group(1).split()
+    for phrase in [' '.join(words[i:]) for i in range(len(words))]:
+        if phrase.lower() in NOT_PLACE or ordinary(phrase) or _name_key(phrase) == _name_key(loc[0]):
+            continue
+        at = (float(row['lat']), float(row['lon']))
+        h = _osm_place(phrase, (cc,), at, TOWN_BEFORE_KM[1])
+        if h and h[-1] in ('city', 'town', 'village') and _name_key(h[0]) == _name_key(phrase) \
+                and TOWN_BEFORE_KM[0] <= _km(*at, h[4], h[5]) <= TOWN_BEFORE_KM[1]:
+            return [h[0], loc[1], loc[2]]
+    return None
+
+
 @_remembered
 def _district(name, city, country):
     """(lat, lon) of the administrative district of that name in the city, from OpenStreetMap, else None."""
@@ -12726,7 +12757,7 @@ def process_channel(url, country, out_dir, pause_s=15, limit=None, download=True
                 guess = (_title_locality(meta['title'], df[pop >= BIG_CITY_ANYWHERE])
                          or _title_locality(meta['title'], df[pop >= BIG_CITY_NAMED], exact_case=True))
         locality = title_city(meta['title'], guess, df)
-        locality = far_district(meta['title'], locality, df) or locality
+        locality = far_district(meta['title'], locality, df) or town_before(meta['title'], locality, df) or locality
         touched.append(vid)
         dt = drive_title(meta['title'], meta.get('description'))
         if not any(r.search(english_states(dt)) for r in FROM_TO) and analysed and (shown := screen_drive(sig_path)):
