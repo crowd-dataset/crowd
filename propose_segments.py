@@ -810,10 +810,27 @@ def walk_batch(plan):
 
 
 # a title naming a vehicle or a drive, in the languages the batches come in
-MOVING_TITLE = re.compile(r'driv|dash ?cam|road ?trip|\bcar\b|cruis|\bpov\b|\btaxi|\buber|\bbus\b|cycl|scooter'
-                          r'|bik(?:e|ing)|motor|highway|freeway|route|commute|ride|manej|conduc|recorrido|carretera'
-                          r'|fahrt|autobahn|jazda'
-                          r'|przejazd|guida|strada|estrada|dirigindo|운전|드라이브|가는길|🚗|🚙|🚕|🚌|🏍|🚲', re.I)
+_MOVING = re.compile(r'driv|dash ?cam|road ?trip|\bcar\b(?![- ]boot)|cruis|\bpov\b|\btaxi|\buber|\bbus\b|cycl|scooter'
+                     r'|bik(?:e|ing)|motor|highway|freeway|route|commute|ride|manej|conduc|recorrido|carretera'
+                     r'|fahrt|autobahn|jazda'
+                     r'|przejazd|guida|strada|estrada|dirigindo|운전|드라이브|가는길|🚗|🚙|🚕|🚌|🏍|🚲', re.I)
+# ... not a car boot sale (a market), nor the test drive of a camera or gimbal: "What is a car boot sale?" and
+# "Quick Test Drive DJI Osmo Mobile 5, Capitol Business Park" were walks (XIl2mLANNjE, Xt3-KgZ3K5Y; user, 2026-12-07:
+# "walking"), the walk checks skipped for their "car" and "Drive"
+CAMERA_GEAR = re.compile(r'\b(?:dji|osmo|gimbal|gopro|insta ?360|camera|lens)\b', re.IGNORECASE)
+GEAR_TEST = re.compile(r'\btest[- ]?driv\w*', re.IGNORECASE)
+
+
+class _MovingTitle:
+    """MOVING_TITLE.search(text): whether a title names a drive or a vehicle (_MOVING), a gear test aside."""
+
+    @staticmethod
+    def search(text):
+        text = text or ''
+        return _MOVING.search(GEAR_TEST.sub(' ', text) if CAMERA_GEAR.search(text) else text)
+
+
+MOVING_TITLE = _MovingTitle()
 
 
 # a walk on a gimbal (no step bob, nobody close by, a description saying nothing: tvfjm's Zuoz 44z964nYsls, the
@@ -6486,7 +6503,13 @@ VEHICLE_TITLE = [(3, re.compile('🏍')),
                                 # ... "Shuttle Bus 🚌 ... Upper Deck View" (zF8FDqyDUAM; user, 2026-10-21): 12 of 12
                                 r'|shuttle bus|double[- ]?decker(?: bus)?|bus(?:es)? view|upper deck'
                                 # ... "Dubai Bus Window Views" (HHkx9oMo0v4; user, 2026-10-26)
-                                r'|bus(?:es)? (?:window|seat)s?)\b|🚌', re.I)),
+                                r'|bus(?:es)? (?:window|seat)s?'
+                                # ... a route's number before it, a bus service, this bus, bus driving ("Stagecoach
+                                # Gold X17 Bus", "SBS Transit Bus Service 145", "104 BUS | LINKA | PRAHA": 7px6JBRslpM,
+                                # 4Bynhpidqmg; user, 2026-12-07: "bus in title"): 12 reviewed buses so written, no
+                                # bus station or terminal
+                                r'|[A-Z]{0,2}\d+[A-Z]?\s+bus(?!\s+(?:station|terminal|stop|stand|depot|lane)s?\b)'
+                                r'|bus service|on this bus|bus driv(?:e|es|ing|er))\b|🚌', re.I)),
                  # ... and a car, after all the others ("Car Driving POV Pakistan" of movehush, a channel of cars and
                  # motorbikes: YV7e6NFspqg; user, 2026-11-15: "car, based on title too"): 544 of 546 reviewed such
                  # titles were cars, the other 2 cars too by their frames (88j2NkX_HyY, gQ__HASYgtc)
@@ -6790,6 +6813,11 @@ def title_city(title, loc, df):
     # only a city the title starts with: inside a title it is mostly a neighbourhood or a namesake ("Van Nest in the
     # Bronx" is no Van, Türkiye; "Driving from Moscow to Moosic, Pennsylvania" no Moscow, Russia)
     if not big or big == loc or not re.match(rf'\W*{re.escape(big[0])}\b', title or '', re.I):
+        return loc
+    # ... not one called a town or a village there: "Kota Town Gamagori City Morning Drive" is Kota, Aichi, not the
+    # city of a million in India (MduQxONanLA; user, 2026-12-07: "Kota in India was offered"; the only reviewed
+    # title so written)
+    if re.match(rf'\W*{re.escape(big[0])}\s+(?:town|village)\b', title, re.IGNORECASE):
         return loc
     if loc is None:
         return big
@@ -7300,9 +7328,14 @@ def _title_locality(title, df, exact_case=False, word_needs_state=False):
                     written_state += f'|(?i:{re.escape(STATE_NAMES[row["state"]])})'
                 pattern += rf',\s*(?:{written_state})\b'
             state = row['state'] if isinstance(row['state'], str) else ''
+            # (a word written in lower case where the title capitalises names is the word: "What is a car boot
+            # sale?" is no Sale, UK, XIl2mLANNjE; user, 2026-12-07)
             spans = [m.span() for m in re.finditer(pattern, title or '', flags)
-                     if not (word_needs_state and (other := re.match(r',\s*([A-Z]{2})\b', (title or '')[m.end():]))
-                             and other.group(1) != state)
+                     if not (flags and name.lower() in COMMON_WORDS and m.group(0)[:1].islower()
+                             and any(c.isupper() for c in title or ''))
+                     and not (word_needs_state
+                              and (other := re.match(r',\s*([A-Z]{2})\b', (title or '')[m.end():]))
+                              and other.group(1) != state)
                      and not (name.lower() in LANDFORM_TOWNS and _ends_a_name(title or '', m.start()))]
             if spans:
                 state = row['state'] if isinstance(row['state'], str) else None
@@ -7456,6 +7489,8 @@ def _vn_syllables(tokens):
 # "...from A to B in the Bronx, New York (2026)": the place after the last "in" holds the whole drive, when no
 # other name follows it but its state or country
 # and in Spanish: "Desde Hato Rey hasta Rio Piedras en San Juan, Puerto Rico" (area_city checks the start is in it)
+# the town after a route's comma: "Muxton To Wellington Market, Telford in 4K" (see locate_now)
+ROUTE_AREA = re.compile(r"\b(?:to|To|TO)\b[^,|]+,\s*([A-Z][\w'’.-]*(?: [A-Z][\w'’.-]*){0,2})\s*(?:\bin\b.*|[|(].*)?$")
 DRIVE_AREA = re.compile(r"(?:\bfrom\b.+\bto\b|\b(?:[Dd]esde|de)\b.+\b(?:hasta|hacia|a|al)\b"
                         r"|^.+\b(?:hasta|hacia|al?)\b).+"
                         r"\b(?:in|en) (?:the )?([A-Z][\w'’.-]*(?: [A-Z][\w'’.-]*){0,3})"
@@ -9580,7 +9615,10 @@ DASH_NOT_PLACE = NOT_PLACE | STREET_WORDS | {'day', 'time', 'lapse', 'sunny', 'w
                                              'to', 'from', 'via'}
 _PAIR_NAME = rf"{_DASH_WORD}(?: (?:(?:aan|op|den|de) )*{_DASH_WORD})*"
 BARE_PAIR = re.compile(rf"\s*({_PAIR_NAME})(?:\s+[-–—]\s*|\s*[-–—]\s+|[-–—](?=[^_]*_\d))({_PAIR_NAME})"
-                       r"(?:\s*\([^)]*\))?(?:\s*$|\.(?:\s|$)|[_ ]\d{6,8}(?:_\d+)?(?:\.\w+)?$|\s+\d{4}$|\s+(?=[a-z]))")
+                       r"(?:\s*\([^)]*\))?(?:\s*$|\.(?:\s|$)|[_ ]\d{6,8}(?:_\d+)?(?:\.\w+)?$|\s+\d{4}$|\s+(?=[a-z])"
+                       # ... or a day's date with dots: "Pernik - Sofia 9.12.2025" (see drive_title)
+                       r"|\s*\d{1,2}\.\d{1,2}\.\d{2,4}\.?\s*$)")
+DOTTED_DATE = re.compile(r'\b\d{1,2}\.\d{1,2}\.\d{2,4}\b')  # "9.12.2025" (see drive_title)
 # ... with the country and a note after commas: "Tivat - Budva, Crna Gora, magistralni put, avgust 2025." (yIxjay8WbXM)
 PAIR_COUNTRY = re.compile(rf"\s*({_PAIR_NAME})\s+[-–—]\s+({_PAIR_NAME}),\s*([^,.|]+?)\s*(?:[,.|]|$)")
 UNDERSCORE_PAIR = re.compile(r"([A-ZÀ-Þ][a-zà-ÿ][^\W_]*)_([A-ZÀ-Þ][a-zà-ÿ][^\W_]*)")
@@ -9844,10 +9882,20 @@ def drive_title(title, description):
     # ... or a title of just the two places, maybe with a note in brackets, a date or a sentence in lower case after:
     # "Uithoorn -  Amstelveen (lente)", "Ouderkerk - Amstelveen 20250818_201622" (JbFj1hxCmHk, robertlogger; user,
     # 2026-11-03: of 14 such reviewed titles naming two towns, all were set to both)
-    if (m := BARE_PAIR.match(title)) and not {w.lower() for w in f'{m[1]} {m[2]}'.split()} & DASH_NOT_PLACE \
-            and not MONTH_WORD.search(f'{m[1]} {m[2]}') and not any(ordinary(x.split()[0]) for x in (m[1], m[2])) \
-            and not {m[1].lower(), m[2].lower()} & PART_OF_TOWN:  # "Amstelveen Westwijk - Zuid" is no Amsterdam-Zuid
-        return f'from {m[1]} to {m[2]}'
+    # ... also one part of a title split at bars: "Перник - София (Интер Експо Център) 9.12.2025 | Pernik - Sofia
+    # 9.12.2025" (D99O0Ax-1pM, thedrivingzone_v4i; user, 2026-12-07: "drive between 2 towns, with highway stretch in
+    # the middle", proposed as Sofia all through)
+    for part in [title] + (re.split(r'\s*\|\s*', title) if '|' in title else []):
+        m = BARE_PAIR.match(part)
+        # (a part needs a day's date after it, not in brackets: "Omaha - Nebraska | USA" and streets of a city,
+        # "Prelungirea Ghencea - Bulevardul Ghencea | Bucuresti", have none; nor countries, "Bulgaria - Greece")
+        if m and part != title and (any(title_countries(x) for x in (m[1], m[2]))
+                                    or not DOTTED_DATE.search(re.sub(r'\([^)]*\)', ' ', part[m.end(2):]))):
+            continue
+        if m and not {w.lower() for w in f'{m[1]} {m[2]}'.split()} & DASH_NOT_PLACE \
+                and not MONTH_WORD.search(f'{m[1]} {m[2]}') and not any(ordinary(x.split()[0]) for x in (m[1], m[2])) \
+                and not {m[1].lower(), m[2].lower()} & PART_OF_TOWN:  # "Amstelveen Westwijk - Zuid": no Amsterdam-Zuid
+            return f'from {m[1]} to {m[2]}'
     # ... or followed by the country it is in, then words of the drive: "Budva - Sveti Stefan, Crna Gora, vožnja
     # automobilom, avgust 2025." (njhaZYFqPPQ, yIxjay8WbXM; user, 2026-12-03: "drive between 2 localities in title",
     # proposed as one). Of 8 reviewed such titles, both towns were approved in 5, one of them in 2
@@ -12007,6 +12055,14 @@ def locate_now(p, df, home, sig_path=None, meta=None, boilerplate=frozenset()):
                     loc, phrase = start, f"{phrase}' and the description's route starts at '{start[0]}"
                 e['locality'], e['guessed'] = list(loc), True
                 p['note'] = f"{p['note']}; locality {loc[0]} from where '{phrase}' is".lstrip('; ')
+        # a drive whose ends are no towns, in the town named after its route: "Bike Ride Muxton To Wellington
+        # Market, Telford in 4K" is Telford, not Wellington, NZ from a label on the screen (mclOq7VOmRA; user,
+        # 2026-12-07: "Telford in title")
+        elif (area := ROUTE_AREA.search(title)) and not title_states(area.group(1)) \
+                and area.group(1).lower() not in add_video.US_STATE_CODES \
+                and not title_countries(area.group(1)) and (loc := _title_locality(area.group(1), df)):
+            e['locality'], e['guessed'] = list(loc), True
+            p['note'] = f"{p['note']}; locality {loc[0]}: the title's route is in it".lstrip('; ')
     es = p.get('entries') or []
     # (not on a motorway's drive: its labels are a map's or the signs' places ahead, heP1o2HEadk)
     if meta and len(es) == 1 and not es[0].get('locality') and not p.get('route') and sig_path \
