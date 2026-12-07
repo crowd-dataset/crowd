@@ -2158,10 +2158,17 @@ def get_coordinates(locality, state, country, locality_data=None):
     except (KeyError, OSError, ValueError):
         key = None
     current_time = datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
+    # in that country only: asked for "Kuzmin, Poland" (a town typed over a proposal's Śrem, Poland), a free search
+    # found Kuzmin in Serbia, and Apply added a row "Kuzmin, Poland" at Serbian coordinates (gTKo0wLb6Ts; user,
+    # 2026-12-06: "Serbia")
+    try:
+        code = common.get_iso2_country_code(common.correct_country(country))
+    except (KeyError, LookupError, ValueError):
+        code = None
     for name, geolocator in ([('LocationIQ', LocationIQ(key))] if key else []) + [
             ('Nominatim', Nominatim(user_agent=f"my_geocoding_script_{current_time}"))]:
         try:
-            location = geolocator.geocode(location_query, timeout=5)
+            location = geolocator.geocode(location_query, timeout=5, **({'country_codes': code} if code else {}))
             if location:
                 return location.latitude, location.longitude
             print(f"{name} returned no result for '{location_query}', trying fallback.")
