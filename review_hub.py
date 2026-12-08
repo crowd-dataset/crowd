@@ -294,6 +294,14 @@ def approved_unapplied(name):
 def index():
     stop_finished_pages()
     drop_local_videos()
+    try:  # what each worker does now (the pipeline status page, dashboards/pipeline_status.py): its channel and the
+        # machines YouTube asks to sign in
+        with urllib.request.urlopen('http://127.0.0.1:8771/status.json', timeout=3) as r:
+            status = json.load(r)
+    except (OSError, ValueError):
+        status = {}
+    cookies = status.get('cookies', [])
+    on = {w['name']: w['host'] for w in status.get('workers', []) if w.get('name') and w.get('host')}
     batches, done, seen = [], [], set()
     for url, c in sorted(rc.load_state().items(), key=lambda kv: kv[1]['status'] != 'processing'):
         if c['name'] in seen:  # a sheet row and its 'refresh:' entry share the folder (CharruaNYC twice, 2026-10-12)
@@ -301,7 +309,12 @@ def index():
         seen.add(c['name'])
         waiting, proposed = rc.review_counts(c['name'])
         if waiting:
-            state = 'still being processed' if c['status'] == 'processing' else 'all videos proposed'
+            # a channel no worker is on now waits its turn behind the one its worker is on (user, 2026-12-07: "why so
+            # many videos are showing as still being processed": 3 of 11 such batches had no worker on them)
+            state = ('all videos proposed' if c['status'] != 'processing'
+                     else 'still being processed' if not status
+                     else f"still being processed on {on[c['name']]}" if c['name'] in on
+                     else f"queued on {c.get('host') or 'mini'}: more videos to come")
             batches.append(dict(name=c['name'], row=c['row'], state=state, waiting=waiting, proposed=proposed))
         elif proposed:
             done.append(c['name'])
@@ -329,11 +342,6 @@ def index():
             loaded.add(w['machine'])
         w['level'] = None if not m else 'hi' if w['pct'] >= 60 else 'mid' if w['pct'] >= 30 else 'lo'
         w['short'] = w.get('what', '').split(':')[0]
-    try:  # machines YouTube asks to sign in: the pipeline status page works them out (dashboards/pipeline_status.py)
-        with urllib.request.urlopen('http://127.0.0.1:8771/status.json', timeout=3) as r:
-            cookies = json.load(r).get('cookies', [])
-    except (OSError, ValueError):
-        cookies = []
     # approved, never applied, nothing left to decide: Apply forgotten, or its answer lost in an outage (user,
     # 2026-10-20); its page open or not (DrivingShetland's open page hid it: user, 2026-10-24); a batch with videos
     # still to decide is in the list above
