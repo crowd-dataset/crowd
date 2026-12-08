@@ -175,8 +175,8 @@ function goPort(p) {
 {% if done %}<details class="done"><summary>All decided ({{ done|length }})</summary>{{ done|join(', ') }}</details>
 {%- endif %}
 {% if added %}<h2>📥 Videos added per day <span class="s">(last {{ added.days|length }} days)</span></h2>
-<p class="ok">By who added them (the mapping file each first appeared in), as of {{ hm(added.built) }}; rebuilt nightly
- with the dataset figures</p>
+<p class="ok">By who added them (the mapping file each first appeared in), as of {{ hm(added.built) }}; Applies
+ count within 10 minutes, pushed videos from the nightly build with the dataset figures</p>
 <table class="days"><tr><th>day</th>{% for who in added.people %}<th>{{ who }}</th>{% endfor %}<th>all</th>
 <th></th></tr>
 {% for d in added.days %}<tr{% if d.weekend %} class="we"{% endif %}><td>{{ d.label }}{% if d.partial %}
@@ -455,9 +455,22 @@ def reanalysing_open():
 ADDED = os.path.join(rc.ROOT, 'added_videos.json')  # dashboards/added_videos.py, nightly (build_dataset_page.sh)
 
 
+ADDED_EVERY_S = 600  # rebuilt this often while the hub is looked at, for today's Applies (~2 s, in the background)
+_added_build = [None]  # its running rebuild
+
+
 def load_added():
     """The videos each person added on each of the last days (dashboards/added_videos.py), with each person's total;
-    None before its first build."""
+    None before its first build. Older than ADDED_EVERY_S: rebuilt in the background for the next look (user,
+    2026-12-08: "Tue 8 Dec (so far) shows nothing", as only the nightly build made it)."""
+    try:
+        old = time.time() - os.path.getmtime(ADDED) > ADDED_EVERY_S
+    except OSError:
+        old = False
+    if old and (_added_build[0] is None or _added_build[0].poll() is not None):
+        _added_build[0] = subprocess.Popen([sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                                                         'dashboards', 'added_videos.py')],
+                                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     try:
         with open(ADDED) as f:
             added = json.load(f)
