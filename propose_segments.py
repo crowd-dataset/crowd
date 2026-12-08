@@ -5624,12 +5624,30 @@ def analyse_video(video_id, out_dir, meta=None, signs=False, keep=False, triage=
     return {'meta': meta, 'segments': segments, 'notes': notes}
 
 
+# a title that says the video is a drive, which outweighs the camera's shake (step_bob, bob_walk_share, walk_no_stop):
+# a camera on a bumpy car's dashboard bobs like a walker's (nairfalimy2's "London Ontario Canada Driving 4K" and 4
+# more drives left out as walks; user, 2026-12-08: "Yes, fix it"). Not a street ("Marine Drive"), a road trip vlog,
+# a ferry or walk: of 172 drive-titled videos the shake rules left out, it takes back 57, the 3 approved among them
+# and none of the 4 rejected
+SHAKE_DRIVE_TITLE = re.compile(
+    r"(?i)\b(?:driving|drive[- ]?(?:through|thru)|(?:night|scenic|city|pov|morning|evening|sunset|sunrise|downtown"
+    r"|rainy|snowy|road|country|highway|mountain|coastal|relaxing|peaceful|quick|short|long|late|early)\s+drive"
+    r"|drive\s+(?:to|from|in|into|around|on|along|across|through|down|up|via|back)\b|dash ?cam|by car|car ride"
+    r"|in[- ]car camera|vožnja|conduite|fahrt|conducción|conduciendo)\b")
+SHAKE_DRIVE_TITLE_NOT = re.compile(r'(?i)walk|on foot|stroll|car free day|ferry|cruise')
+
+
+def shake_drive_title(title):
+    """Whether the title says the video is a drive, against the camera's shake: see SHAKE_DRIVE_TITLE."""
+    return bool(SHAKE_DRIVE_TITLE.search(title or '')) and not SHAKE_DRIVE_TITLE_NOT.search(title or '')
+
+
 def video_reason(vid, out_dir, sig_path, meta, plan):
     """Why an analysed video is left out for its camera or as a walk, from its signals and contact sheet, else None:
     after its analysis, and before its costly steps by analyse_video's triage (see TRIAGE), which gives the same
     reasons from the signals it has then."""
     sheet, sig = os.path.join(out_dir, f'{vid}.jpg'), dict(np.load(sig_path))
-    reason = None
+    reason, said = None, shake_drive_title(meta.get('title'))
     frames = sheet_frames(sheet)
     if inset_rectangle(frames):
         reason = 'another camera is shown in a corner of the picture (picture-in-picture)'
@@ -5638,10 +5656,10 @@ def video_reason(vid, out_dir, sig_path, meta, plan):
     elif not (driving := gps_drive(sig)) and (n_walk := walking_frames(
             sheet)) >= WALK_SHEET_FRAMES:
         reason = f'a walk, not a drive ({n_walk} of {len(frames)} sampled frames look taken on foot)'
-    elif not driving and float(sig.get('step_bob', 0)) >= STEP_BOB_WALK:
+    elif not driving and not said and float(sig.get('step_bob', 0)) >= STEP_BOB_WALK:
         reason = (f"a walk, not a drive: the camera bobs at a walker's step rate "
                   f"({float(sig['step_bob']):.0%} of its shake)")
-    elif not driving and (walked := bob_walk_share(sig)):
+    elif not driving and not said and (walked := bob_walk_share(sig)):
         reason = (f"a walk, not a drive: {walked[0]:.0%} of the camera's shake readings bob at a walker's step rate "
                   f"(their middle {walked[1]:.0%})")
     # (not a ride the title says is on a scooter or bicycle, in a bike lane or a park among people: 14
@@ -5656,7 +5674,7 @@ def video_reason(vid, out_dir, sig_path, meta, plan):
         reason = (f"a walk, not a drive: {n_walk} of {len(frames)} sampled frames look taken on foot and the "
                   f"camera bobs at a walker's step rate ({float(sig['step_bob']):.0%} of its "
                   f"shake, {bob_share(sig):.0%} of the video at a walk's)")
-    elif not driving and walk_no_stop(sig):
+    elif not driving and not said and walk_no_stop(sig):
         reason = (f"a walk, not a drive: the camera bobs at a walker's step rate "
                   f"({float(sig['step_bob']):.0%} of its shake) and never stands {NO_STOP_S} s")
     # ... or never stands a second (never_stands) with WALK_SHEET_FEW+ contact sheet frames on foot, nobody
