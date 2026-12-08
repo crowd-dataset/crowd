@@ -65,3 +65,44 @@ def test_rate_of_a_variable_frame_rate_video_is_read_as_moviepy_does(tmp_path, m
     monkeypatch.setattr(c, "_video_info_cache", {})
     fps, duration = c.probe_video_info("abcdefghijk")
     assert fps == 30.0 and 19 < duration <= 20.1
+
+
+def test_exact_rate_not_rejected_by_frame_count_of_rounded_clip():
+    # r = 29.807, MoviePy wrote the 1286 s clip at 29.81: 38336 frames, 4 more than at r
+    from tools import apply_cuts as ac
+    duration, r = 1286, 29.807
+    assert ac.contradicts_frame_count(38336, duration, r)
+    assert not ac.contradicts_frame_count(38336, duration, max(r, round(r, 2)))
+
+
+def test_frame_bounds_start_at_first_frame_at_or_after():
+    # at 30000/1001 the upload's first frame at or after 110 s is frame 3297 (110.010 s); a segment from 100 s starts
+    # at frame 2998, so the part from 110 s starts at old frame 3297 - 2998 + 1
+    from tools import apply_cuts as ac
+    b = ac.get_frame_bounds_for_processed_csv(110, 200, 100, 30000 / 1001)
+    assert b["first_old_frame"] == 3297 - 2998 + 1
+
+
+def test_rates_file_csv_and_json(tmp_path):
+    from tools import apply_cuts as ac
+    (tmp_path / "r.csv").write_text("video_id,fps\nabc,30000/1001\nxyz,29.807\n")
+    (tmp_path / "r.json").write_text('{"abc": [29.807, 100.0, "tue4"], "gone": [null, null, null]}')
+    assert ac.load_rates(tmp_path / "r.csv") == {"abc": (30000 / 1001, None), "xyz": (29.807, None)}
+    assert ac.load_rates(tmp_path / "r.json") == {"abc": (29.807, 100.0)}
+
+
+def test_late_file_covering_cut_segments_is_planned(tmp_path, monkeypatch):
+    # vid_0_30.csv was made for 0-100 before the cut at 50.4; the mapping now has 0-50 and 51-100
+    from tools import apply_cuts as ac
+    rows = "\n".join(f"0,0.5,0.5,0.1,0.1,1,{k},0.9" for k in range(1, 2971))
+    header = "yolo-id,x-center,y-center,width,height,unique-id,frame-count,confidence"
+    (tmp_path / "vid_0_30.csv").write_text(header + "\n" + rows + "\n")
+    monkeypatch.setattr(ac, "RATES", {"vid": (30.0, None)})
+    monkeypatch.setattr(ac, "_video_info_cache", {})
+    monkeypatch.setattr(ac, "LATE_FILES_LOG_CSV", tmp_path / "late.csv")
+    index = ac.build_csv_index([tmp_path])
+    plans = ac.plans_from_files(index, {"vid": [(0, 50), (51, 100)]}, {"vid"}, {})
+    assert plans[("vid", 0.0)]["segments"] == [{"start": 0, "end": 50}, {"start": 51, "end": 100}]
+    # a file that matches its segment is left alone
+    plans = ac.plans_from_files(index, {"vid": [(0, 100)]}, {"vid"}, {})
+    assert plans == {}

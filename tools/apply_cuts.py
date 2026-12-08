@@ -6,14 +6,22 @@ floor(t) and a part that starts at ceil(t), so one to two seconds around the cut
 MIN_SEGMENT_LENGTH_SEC are discarded. The detection CSV of the segment is split at the same frames, with frame
 numbers restarted at 1.
 
-Frame k of a detection CSV is at segment_start + (k - 1) / F in the upload, where F is the frame rate of the trimmed
-clip YOLO read: main.py trims each segment with MoviePy 1.0.3, which re-encodes it at a constant rate taken from
-ffmpeg's "tbr" (snapped to the 1000/1001 rate when within 0.01), whatever the upload's own timing. F is therefore read
-the same way, with MoviePy, from the original video (not OpenCV's average rate, e.g. 29.997 for a variable-rate upload
-whose clip was written at 30, and not the integer in the file name), and checked against the highest frame-count of the
-CSV.
+Frame k of a detection CSV is at segment_start + (k - 1) / F in the upload (from the first frame at or after
+segment_start), where F is the exact nominal rate of the upload's video stream (r_frame_rate, e.g. 30000/1001 or
+29807/1000; utils/core/video_timing.py): main.py trims each segment with MoviePy 1.0.3, whose ffmpeg pipe passes the
+upload's frames on one per 1/F. F is read from the original video (not OpenCV's average rate, e.g. 29.997 for a
+variable-rate upload, not MoviePy's printed rate, rounded to 29.81 for 29.807, and not the integer in the file name) and
+checked against the highest frame-count of the CSV. Without the video, F is guessed from the frame count or the cut
+times among the common rates only, so run this where the videos are.
 
-    python -m tools.apply_cuts [--videos FOLDER ...] [--bbox FOLDER ...]
+    python -m tools.apply_cuts [--videos FOLDER ...] [--bbox FOLDER ...] [--rates FILE] [--allow-guessed-rate]
+
+A source is split only with the exact rate: from its video (--videos, or the config's "videos") or from --rates (CSV
+video_id,fps[,duration], e.g. read from the file server's headers); otherwise it is skipped and listed in
+_output/skipped_no_rate.csv (run again with the video or its rate). Detection files that still cover more than their
+segment (made before the cut was applied, or added after an earlier run) are split too, into the mapping's segments
+inside them (_output/late_files_log.csv), so running this again after new files arrive cuts those as well; a
+segment that already has its own file keeps it.
 
 Writes _output/mapping_split.csv, the split detection files in _output/bbox_split/ and logs; copy them back by hand
 and delete the source files listed in _output/source_csvs_to_remove.csv. The folders of the videos and of the detection
@@ -30,6 +38,8 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))  # top folder: common, logmod, ...
 os.chdir(sys.path[0])  # files such as mapping.csv are opened relative to the top folder
 import common  # noqa: E402
+sys.path.insert(0, os.path.join(sys.path[0], "utils", "core"))
+import video_timing  # noqa: E402
 
 
 # =========================
@@ -49,6 +59,8 @@ UNMATCHED_CUTS_LOG_CSV = Path("_output/unmatched_cuts_log.csv")
 CSV_OUTPUT_DIR = Path("_output/bbox_split")
 CSV_SPLIT_LOG_CSV = Path("_output/csv_split_log.csv")
 SOURCE_CSVS_TO_REMOVE_CSV = Path("_output/source_csvs_to_remove.csv")
+SKIPPED_NO_RATE_CSV = Path("_output/skipped_no_rate.csv")
+LATE_FILES_LOG_CSV = Path("_output/late_files_log.csv")
 
 # Folders holding the original {video_id}.mp4 files. Used to read the true
 # (unrounded) frame rate, e.g. 29.97 instead of the rounded 30 that appears
@@ -64,12 +76,12 @@ MIN_SEGMENT_LENGTH_SEC = 1
 CSV_CHUNKSIZE = 500_000
 
 # The fps in the CSV file name is an integer (int() of OpenCV's rate when the
-# segment was processed, so 29 for 29.97), but frame-count follows F, the rate
-# MoviePy wrote the trimmed clip at (see the docstring). Using another rate
+# segment was processed, so 29 for 29.97), but frame-count follows F, the
+# exact rate of the upload (see the docstring). Using another rate
 # moves the split point by (rate error) x (seconds into the segment), so F is
 # resolved per segment:
-#   1. read with MoviePy from the original video file (VIDEO_DIRS), as the
-#      trimming did, if the file is there and the CSV's highest frame-count
+#   1. read from the original video file (VIDEO_DIRS, video_timing.clip_fps),
+#      if the file is there and the CSV's highest frame-count
 #      does not contradict it;
 #   2. otherwise inferred from the highest frame-count in the source CSV
 #      (the clip has about duration x F frames);
@@ -79,8 +91,12 @@ CSV_CHUNKSIZE = 500_000
 # Candidates for 2 and 3 are the file name's integer n and n + 1, each also at
 # the 1000/1001 (NTSC) rate. If none of these works, the file name's rate is
 # used and the segment is flagged "filename_unverified" in the CSV split log
-# (or skipped, if SKIP_UNVERIFIED_FPS is True).
-SKIP_UNVERIFIED_FPS = False
+# (skipped unless --allow-guessed-rate, see EXACT_FPS_SOURCES).
+# Split only with the exact rate (from the video or --rates). A guessed rate (frame count, cut times, file name) is
+# right only for the common rates and put whole files seconds off on 2026-12-06 (29.807 split as 30); such sources are
+# skipped and listed in _output/skipped_no_rate.csv unless --allow-guessed-rate.
+EXACT_FPS_SOURCES = {"video", "rates_file"}
+ALLOW_GUESSED_FPS = False
 FRAME_GRID_TOLERANCE = 0.05
 FRAME_COUNT_TOLERANCE = 2
 
@@ -217,15 +233,17 @@ def get_frame_bounds_for_processed_csv(segment_start, segment_end, original_star
     Convert a mapping segment into source CSV frame-count bounds.
 
     Source and output CSV frame-count values are segment-local and 1-based.
-    For a segment starting at t_start, frame 1 corresponds to t_start.
+    For a segment starting at t_start, frame 1 is the upload's first frame at or after t_start.
     """
     processed_end = get_processed_csv_end_time(
         segment_start=segment_start,
         segment_end=segment_end,
     )
 
-    start_offset_frames = int(round((int(segment_start) - int(original_start)) * fps))
-    end_offset_frames = int(round((processed_end - int(original_start)) * fps))
+    # a clip starts at the upload's first frame at or after its start (video_timing.first_frame_at)
+    origin = video_timing.first_frame_at(int(original_start), fps)
+    start_offset_frames = video_timing.first_frame_at(int(segment_start), fps) - origin
+    end_offset_frames = video_timing.first_frame_at(processed_end, fps) - origin
 
     return {
         "processed_end": processed_end,
@@ -255,6 +273,29 @@ def validate_paper_csv_columns(csv_path, columns):
 
 _video_info_cache = {}
 
+# video_id -> (r, duration or None) from --rates: exact rates read elsewhere (e.g. from the file server's headers), for
+# a run where the videos are not on this machine
+RATES = {}
+
+
+def load_rates(path):
+    """--rates file: CSV with columns video_id, fps (exact, e.g. 29.807 or 30000/1001), optional duration; or the JSON
+    {video_id: [fps, duration, ...]} that real/changed_splits.py writes."""
+    path = Path(path)
+    rates = {}
+    if path.suffix == ".json":
+        import json
+        for video_id, value in json.loads(path.read_text()).items():
+            if value and value[0]:
+                rates[video_id] = (float(value[0]), float(value[1]) if len(value) > 1 and value[1] else None)
+        return rates
+    for row in pd.read_csv(path, dtype=str).itertuples(index=False):
+        fps = video_timing.parse_rate(str(row.fps))
+        if fps:
+            duration = getattr(row, "duration", None)
+            rates[str(row.video_id)] = (fps, float(duration) if duration not in (None, "", "nan") else None)
+    return rates
+
 
 def ntsc_fps(rounded_fps):
     return float(rounded_fps) * 1000.0 / 1001.0
@@ -277,9 +318,15 @@ def is_plausible_fps(true_fps, name_fps):
 
 
 def probe_video_info(video_id):
-    """(fps, duration) of {video_id}.mp4 as MoviePy reads them when trimming (main.py), or None if no file."""
+    """(r, duration) of {video_id}.mp4, or None if no file. r is the exact nominal rate of the video stream
+    (video_timing.clip_fps, e.g. 29807/1000): the frames of a detection file follow each other every 1/r in the upload.
+    MoviePy's printed rate is rounded (29.81) and drifts a frame every few minutes, so it is not used."""
     if video_id in _video_info_cache:
         return _video_info_cache[video_id]
+
+    if video_id in RATES:
+        _video_info_cache[video_id] = RATES[video_id]
+        return RATES[video_id]
 
     info = None
 
@@ -292,9 +339,8 @@ def probe_video_info(video_id):
         try:
             from moviepy.video.io.ffmpeg_reader import ffmpeg_parse_infos
 
-            parsed = ffmpeg_parse_infos(str(video_path))
-            fps = float(parsed["video_fps"])
-            duration = float(parsed.get("duration") or 0.0)
+            fps = float(video_timing.clip_fps(str(video_path)))
+            duration = float(ffmpeg_parse_infos(str(video_path)).get("duration") or 0.0)
         except Exception as error:
             print(f"  could not read fps from {video_path}: {error}")
             continue
@@ -406,13 +452,14 @@ def resolve_true_fps(plan, csv_info):
                 f"  video fps {video_fps:.3f} does not match file name fps "
                 f"{csv_info['fps_token']}; ignoring video"
             )
-        elif contradicts_frame_count(max_frame, duration, video_fps):
+        # the clip has duration x MoviePy's printed rate frames (29.81 for r = 29.807), a few more on a long clip
+        elif contradicts_frame_count(max_frame, duration, max(video_fps, round(video_fps, 2))):
             print(
                 f"  video fps {video_fps:.3f} gives {expected_frames(duration, video_fps)} frames, but the CSV "
                 f"has frame {int(max_frame)}; ignoring video"
             )
         else:
-            return video_fps, "video_moviepy"
+            return video_fps, ("rates_file" if plan["video_id"] in RATES else "video")
 
     duration = clip_duration(plan["original_start"], plan["original_end"])
 
@@ -943,6 +990,90 @@ def build_csv_index(csv_input_dirs):
     return csv_index
 
 
+def last_frame_count(csv_path):
+    """frame-count of the last row (rows are in frame order), from the end of the file only; None if empty."""
+    with open(csv_path, "rb") as handle:
+        header = handle.readline().decode("utf-8", "replace").strip().split(",")
+        if "frame-count" not in header:
+            return None
+        column = header.index("frame-count")
+        handle.seek(0, os.SEEK_END)
+        size = handle.tell()
+        handle.seek(max(0, size - 65536))
+        lines = [x for x in handle.read().decode("utf-8", "replace").splitlines() if x.strip()]
+    for line in reversed(lines[1:] if size <= 65536 else lines):
+        fields = line.split(",")
+        if len(fields) == len(header):
+            try:
+                return float(fields[column])
+            except ValueError:
+                return None
+    return None
+
+
+def mapping_segments_by_video(mapping_csv):
+    """video_id -> sorted [(start, end)] of a mapping file."""
+    segments = {}
+    for _, row in pd.read_csv(mapping_csv, dtype=str, keep_default_na=False).iterrows():
+        parsed = parse_mapping_row(row)
+        for video_index, video_id in enumerate(parsed["videos"]):
+            for start, end in zip(parsed["start_time"][video_index], parsed["end_time"][video_index]):
+                segments.setdefault(video_id, []).append((int(start), int(end)))
+    return {video_id: sorted(set(items)) for video_id, items in segments.items()}
+
+
+def plans_from_files(csv_index, segments_by_video, video_ids, split_plans):
+    """
+    Plans for detection files that still cover more than their mapping segment: files made for a segment before it
+    was cut (a run that started before the cut was applied, or a file added after apply_cuts ran), which no plan of
+    this run splits because the mapping is already cut. Such a file is split into the mapping segments inside it;
+    a segment that already has its own file keeps it. Only videos with verified cuts are looked at.
+    A file covers frames 1..its last frame-count; its segment's clip has first_frame_at(end - 1) - first_frame_at(start)
+    frames. More than a second beyond that and it is cut.
+    """
+    plans = {}
+    late_logs = []
+    for (video_id, start_key), infos in sorted(csv_index.items()):
+        if video_id not in video_ids or (video_id, start_key) in split_plans:
+            continue
+        info = infos[0]
+        start = int(info["segment_start_time"])
+        segments = segments_by_video.get(video_id, [])
+        rate_info = probe_video_info(video_id)
+        fps = rate_info[0] if rate_info else float(info["fps"])
+        last = last_frame_count(info["path"])
+        if last is None:
+            continue
+        origin = video_timing.first_frame_at(start, fps)
+        own = [seg for seg in segments if seg[0] == start]
+        own_frames = ""
+        if own:
+            own_frames = video_timing.first_frame_at(get_processed_csv_end_time(*own[0]), fps) - origin
+            if last <= own_frames + fps:
+                continue  # the file matches its segment
+        inside = [seg for seg in segments
+                  if seg[0] >= start and video_timing.first_frame_at(seg[0], fps) - origin < last]
+        if not inside:
+            continue
+        keep = [seg for seg in inside
+                if seg[0] == start or (video_id, normalise_time_key(seg[0])) not in csv_index]
+        late_logs.append({"csv_file": info["path"].name, "video_id": video_id, "last_frame_count": int(last),
+                          "segment_frames": own_frames, "segments_inside": len(inside),
+                          "segments_written": len(keep), "own_segment": bool(own)})
+        plans[(video_id, start_key)] = {
+            "video_id": video_id,
+            "original_start": start,
+            "original_end": max(end for _, end in inside),
+            "segments": [{"start": s0, "end": e0} for s0, e0 in keep],
+            "cut_times": [],
+            "from": "late_file",
+        }
+    pd.DataFrame(late_logs, columns=["csv_file", "video_id", "last_frame_count", "segment_frames", "segments_inside",
+                                     "segments_written", "own_segment"]).to_csv(LATE_FILES_LOG_CSV, index=False)
+    print(f"Files still covering more than their segment (cut too): {len(plans)} -> {LATE_FILES_LOG_CSV}")
+    return plans
+
+
 def prepare_csv_output_folder():
     if OVERWRITE_OUTPUTS and CSV_OUTPUT_DIR.exists():
         shutil.rmtree(CSV_OUTPUT_DIR)
@@ -1100,14 +1231,16 @@ def split_one_csv_file(plan, csv_info, fps, fps_source):
     return csv_logs
 
 
-def split_csv_files(split_plans):
+def split_csv_files(split_plans, csv_index=None):
     prepare_csv_output_folder()
 
-    csv_index = build_csv_index(CSV_INPUT_DIRS)
+    if csv_index is None:
+        csv_index = build_csv_index(CSV_INPUT_DIRS)
 
     all_csv_logs = []
     source_csvs_to_remove = []
     fps_source_counts = {}
+    skipped_no_rate = []
 
     print(f"CSV segments to split: {len(split_plans)}")
     print(f"Writing only split CSV files into: {CSV_OUTPUT_DIR}")
@@ -1132,8 +1265,11 @@ def split_csv_files(split_plans):
             f"(fps {fps:.3f}, from {fps_source})"
         )
 
-        if fps_source == "filename_unverified" and SKIP_UNVERIFIED_FPS:
-            print("  skipped: true fps could not be verified")
+        if fps_source not in EXACT_FPS_SOURCES and not ALLOW_GUESSED_FPS:
+            print("  skipped: no exact rate (put the video in --videos or its rate in --rates)")
+            skipped_no_rate.append({"source_csv": csv_info["path"].name, "video_id": plan["video_id"],
+                                    "guessed_fps": round(fps, 6), "guessed_from": fps_source,
+                                    "plan_from": plan.get("from", "cut")})
             continue
 
         csv_logs = split_one_csv_file(
@@ -1187,6 +1323,9 @@ def split_csv_files(split_plans):
     SOURCE_CSVS_TO_REMOVE_CSV.parent.mkdir(parents=True, exist_ok=True)
     remove_df.to_csv(SOURCE_CSVS_TO_REMOVE_CSV, index=False)
 
+    pd.DataFrame(skipped_no_rate, columns=["source_csv", "video_id", "guessed_fps", "guessed_from", "plan_from"]
+                 ).to_csv(SKIPPED_NO_RATE_CSV, index=False)
+    print(f"Sources skipped for want of an exact rate: {len(skipped_no_rate)} -> {SKIPPED_NO_RATE_CSV}")
     print(f"fps source counts: {fps_source_counts}")
     print(f"Saved split CSV folder: {CSV_OUTPUT_DIR}")
     print(f"Saved CSV split log: {CSV_SPLIT_LOG_CSV}")
@@ -1205,7 +1344,16 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--videos", nargs="+", help="folders with {video_id}.mp4, instead of the config")
     parser.add_argument("--bbox", nargs="+", help="folders with the detection files, instead of the config data")
+    parser.add_argument("--rates", help="exact frame rates per video (CSV video_id,fps[,duration] or rates.json), "
+                                        "for videos not on this machine")
+    parser.add_argument("--allow-guessed-rate", action="store_true",
+                        help="also split sources whose rate is only guessed (frame count, cut times, file name)")
     args = parser.parse_args()
+    global ALLOW_GUESSED_FPS
+    ALLOW_GUESSED_FPS = args.allow_guessed_rate
+    if args.rates:
+        RATES.update(load_rates(args.rates))
+        print(f"Exact rates from {args.rates}: {len(RATES)} videos")
     if args.videos:
         VIDEO_DIRS = [Path(d).expanduser() for d in args.videos]
     if args.bbox:
@@ -1216,7 +1364,11 @@ def main():
         cut_times_csv=CUT_TIMES_CSV,
     )
 
-    split_csv_files(split_plans)
+    csv_index = build_csv_index(CSV_INPUT_DIRS)
+    cut_videos = {video_id for video_id, _ in load_yes_cuts(CUT_TIMES_CSV)}
+    split_plans.update(plans_from_files(csv_index, mapping_segments_by_video(OUTPUT_MAPPING_CSV), cut_videos,
+                                        split_plans))
+    split_csv_files(split_plans, csv_index)
 
     print()
     print("Done.")
