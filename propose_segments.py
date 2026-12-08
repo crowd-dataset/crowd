@@ -9682,9 +9682,14 @@ COMMA_LIST = re.compile(rf"(?i:\b(?:drive|driving|road ?trip|drive tour|driving 
 
 def place_list(title):
     """[places] a title lists as a drive's stops (PLACE_LIST), else None: no season, word or country among them."""
-    if m := PLACE_LIST.search(title or ''):
+    # a stop's note in brackets is no part of the list: "Donji Vakuf - Prusac (Ajvatovica) - Poriče (Bugojno) 2K,
+    # regionalni put R481" (DD9UCz56lsU, djurobrzi7824; user, 2026-12-08: "drive between 2 towns per title",
+    # proposed as Donji Vakuf with its countryside left out)
+    # (a place's name, without digits: not a number "Czech Roads (167.)", a date "(Aprel 2023)" or a part "(Part II)")
+    title = re.sub(r'\s*\((?!\s*(?i:part|teil|deo|dio|del|[IVX]+\b))[^()\d]*\)', '', title or '')
+    if m := PLACE_LIST.search(title):
         items = [x.strip() for x in re.split(r'\s+[-–—]\s+', m.group(0))]
-    elif m := COMMA_LIST.search(title or ''):
+    elif m := COMMA_LIST.search(title):
         items = [x.strip() for x in m.group(1).split(',')]
     else:
         return None
