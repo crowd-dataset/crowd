@@ -14468,6 +14468,30 @@ function choose(input, [locality, state, country]) {
 }
 async function saveLocality(el) {
   const box = el.closest('.locbox');
+  // coordinates typed for the locality: the town there, pinned at them (user, 2026-12-08)
+  const typedAt = parseLatLon(box.querySelector('.loc-name').value.trim());
+  if (typedAt) {
+    const status = box.querySelector('.locstatus');
+    status.textContent = 'finding the town at those coordinates…';
+    let found = {};
+    try { found = await (await fetch('reverse?' + new URLSearchParams(typedAt))).json(); } catch (e) {}
+    if (!found.locality) { status.textContent = '⚠ ' + (found.error || 'no town found there: type its name'); return; }
+    const [name, st, ctry] = found.locality;
+    box.querySelector('.loc-name').value = name;
+    box.querySelector('.loc-state').value = st || '';
+    const select = box.querySelector('.loc-country');
+    fillCountries(select);
+    select.value = ctry;
+    const saved = await saveLocality(el);
+    if (!saved || !saved.new) return saved;  // a mapping locality has its coordinates
+    const res = await fetch('at', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ video: box.dataset.video, entry: +box.dataset.entry, ...typedAt }) });
+    if (res.ok) {
+      showMap(box, true);
+      refreshRoute(box.dataset.video);
+    }
+    return saved;
+  }
   const locality = box.querySelector('.loc-name').value.trim();
   const state = box.querySelector('.loc-state').value.trim();
   const country = box.querySelector('.loc-country').value;
@@ -14484,9 +14508,9 @@ async function saveLocality(el) {
     } catch (e) {}
     if (!guess.state) { status.textContent = '⚠ no state found: add it (e.g. PA) to save'; return; }
     box.querySelector('.loc-state').value = guess.state;
-    await saveLocality(el);
+    const out = await saveLocality(el);
     status.textContent = `state ${guess.state} guessed from ${guess.source}: check it · ${status.textContent}`;
-    return;
+    return out;
   }
   const res = await fetch('locality', { method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ video: box.dataset.video, entry: +box.dataset.entry,
@@ -14513,6 +14537,7 @@ async function saveLocality(el) {
                                : '✓ in the mapping';
   showMap(box, out.new);
   refreshRoute(box.dataset.video);
+  return out;
 }
 // lat, lon as Google Maps gives them (user, 2026-10-28: the lookups are sometimes off and checked there): copied
 // from its right-click menu ("52.36760, 4.90410"), its degrees ("52°22'03.4"N 4°54'14.8"E") or a link (a place's
@@ -14565,6 +14590,9 @@ async function showMap(box, isNew) {
       body: JSON.stringify({ video: box.dataset.video, entry: +box.dataset.entry, lat, lon }) });
     if (!res.ok) { alert((await res.json()).error); return false; }
     say(lat, lon, true);
+    // ... and the drive's map under the video, which places the new locality there (user, 2026-12-08: pasted
+    // coordinates left it as it was)
+    refreshRoute(box.dataset.video);
     return true;
   };
   const pasted = async () => {
@@ -15567,6 +15595,25 @@ def review(plan_path, port=None):
         if lat is None or lon is None:
             return jsonify(error=f'could not find {locality}, {country} on the map'), 404
         return jsonify(lat=float(lat), lon=float(lon))
+
+    @app.route('/reverse')
+    def reverse_at():
+        """[locality, state, country] at a point, as the mapping writes them: coordinates typed for a new locality
+        (saveLocality; user, 2026-12-08: "44.09455300950471, 17.379359466353467" in the field left the map as it
+        was). The town at the point itself, not a bigger one nearby (named)."""
+        try:
+            lat, lon = float(request.args['lat']), float(request.args['lon'])
+            df = add_video.load_csv(add_video.FILE_PATH)
+            countries = {common.get_iso2_country_code(common.correct_country(c)): c
+                         for c in df['country'].dropna().unique()}
+            countries.pop(None, None)
+            hit = _osm_reverse(round(lat, 5), round(lon, 5))
+            loc = _hit_locality(hit, df, countries, (lat, lon), named=True) if hit else None
+        except Exception as e:  # noqa: BLE001  the lookups raise anything from network errors to missing fields
+            return jsonify(error=f'no place found at {request.args.get("lat")}, {request.args.get("lon")}: {e}'), 404
+        if not loc or not loc[0]:
+            return jsonify(error='no town at those coordinates on OpenStreetMap: type its name'), 404
+        return jsonify(locality=loc)
 
     @app.route('/at', methods=['POST'])
     def set_at():
