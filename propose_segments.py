@@ -12084,6 +12084,14 @@ def plan_lock(plan_path):
             fcntl.flock(f, fcntl.LOCK_UN)
 
 
+def apply_lock_path(plan_path):
+    """The file a review page holds locked through each Apply (review_hub.not_applying): an Apply writes a segment to
+    the mapping and then marks it applied in the plan, holding neither lock in between, and the hub stopped a page
+    right there to restart it with new review code (LjW6xBwuZbo, 2026-12-08: in the mapping, not marked, "overlaps
+    existing segment" at the next Apply). The OS lets go of it when the page stops."""
+    return plan_path + '.apply.lock'
+
+
 def one_end_city(title, df, home=None):
     """The locality of a drive "from A to B" with both ends in it, or with one end found and the other not, when a
     shorter part of the other ("Queens Village" or "Queens" of "Queens Village Queens") lies in that same locality,
@@ -15976,25 +15984,29 @@ def review(plan_path, port=None):
             return jsonify(log=['an Apply is already running on this page: wait for it'],
                            error='an Apply is already running on this page: wait for it'), 409
         log = []
-        try:
-            _apply(load(), log)
-        except Exception as ex:  # an answer either way, or the page waits for ever
-            log.append(f'stopped: {ex}')
-            return jsonify(log=log, error='\n'.join(log)), 500
-        finally:
-            applying.release()
-        # a group added and never used would keep its video on the page with nothing to decide (5f3r-Q3Wtrc);
-        # and the rejections are done: off the page from now on, as the applied ones
-        with plan_lock(plan_path):
-            plan = load()
-            for p in plan:
-                if 'entries' in p:
-                    p['entries'] = [e for e in p['entries'] if e['segments']]
-                    for e in p['entries']:
-                        for seg in e['segments']:
-                            if seg.get('decision') == 'reject':
-                                seg['done'] = True
-            save(plan)
+        # held to the end, so the hub stops this page only between Applies (apply_lock_path); it waits here only
+        # while the hub is stopping the page
+        with open(apply_lock_path(plan_path), 'w') as busy:
+            fcntl.flock(busy, fcntl.LOCK_EX)
+            try:
+                _apply(load(), log)
+            except Exception as ex:  # an answer either way, or the page waits for ever
+                log.append(f'stopped: {ex}')
+                return jsonify(log=log, error='\n'.join(log)), 500
+            finally:
+                applying.release()
+            # a group added and never used would keep its video on the page with nothing to decide (5f3r-Q3Wtrc);
+            # and the rejections are done: off the page from now on, as the applied ones
+            with plan_lock(plan_path):
+                plan = load()
+                for p in plan:
+                    if 'entries' in p:
+                        p['entries'] = [e for e in p['entries'] if e['segments']]
+                        for e in p['entries']:
+                            for seg in e['segments']:
+                                if seg.get('decision') == 'reject':
+                                    seg['done'] = True
+                save(plan)
         return jsonify(log=log or ['nothing to add'])
 
     def near_others(p, e):
