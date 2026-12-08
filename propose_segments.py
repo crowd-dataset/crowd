@@ -1917,9 +1917,6 @@ def propose(sig, p=PARAMS):
     for a, b in np.asarray(sig.get('garage', np.zeros((0, 2)))).reshape(-1, 2):  # see garage_edges
         keep[int(a * FPS):int(b * FPS)] = False
         notes.append(f'in a garage {int(a) // 60}:{int(a) % 60:02d}-{int(b) // 60}:{int(b) % 60:02d}')
-    for a, b in np.asarray(sig.get('walks', np.zeros((0, 2)))).reshape(-1, 2):  # see light_walks
-        keep[int(a * FPS):int(b * FPS)] = False
-        notes.append(f'walking {int(a) // 60}:{int(a) % 60:02d}-{int(b) // 60}:{int(b) % 60:02d}')
     if float(sig.get('intro_end', 0)) > 0:  # see clip_intro
         end = int(float(sig['intro_end']))
         keep[:end * FPS] = False
@@ -5409,31 +5406,12 @@ def light_channel(url):
     return bool(m := re.search(r'youtube\.com/@([^/?#]+)', url or '')) and m[1].lower() in LIGHT_CHANNELS
 
 
-# a walk on a light channel (no walk checks there, see light_steps) whose title names one: minutes whose camera
-# sways sideways (median |shift_x| of LIGHT_WALK_SWAY or more) while the picture does not stream outwards as from a car
-# (median spread of LIGHT_WALK_SPREAD at most), LIGHT_WALK_RUN of them in a row (E8aMxAv-fbw, "Walking and Driving on
-# Eid al-Fitr": its first 7 min on foot were proposed; user, 2026-12-08). Of 185,578 minutes of 10,857 videos left
-# out as walks it finds 16 %; of 21 approved videos with such a title (none on a light channel) it would cut 6 min
-LIGHT_WALK_TITLE = re.compile(r'(?i)\b(?:walk(?:s|ing)?|on foot|stroll(?:ing)?|walkthrough)\b')
-LIGHT_WALK_SWAY, LIGHT_WALK_SPREAD, LIGHT_WALK_RUN = 0.8, 2.0, 5
-
-
-def light_walks(sig):
-    """[(start s, end s)] on foot: see LIGHT_WALK_TITLE."""
-    if 'shift_x' not in sig or 'spread' not in sig:
-        return []
-    m, n = 60 * FPS, len(sig['shift_x']) // (60 * FPS)
-    on_foot = [np.median(np.abs(sig['shift_x'][k * m:(k + 1) * m])) >= LIGHT_WALK_SWAY
-               and np.median(sig['spread'][k * m:(k + 1) * m]) <= LIGHT_WALK_SPREAD for k in range(n)]
-    return [(a * 60.0, b * 60.0) for a, b in _runs(on_foot) if b - a >= LIGHT_WALK_RUN]
-
-
 def light_steps(path, sig, meta, work_dir, sheet_path):
     """analyse_video's steps for a light channel (LIGHT_CHANNELS), after the motion signals: the contact sheet, the
     parked stops (parked_edges, parking_lots, kerb_stops), an opening or closing title, and day and night
     (night_scene_track, night_clip_track, light_spots_track), and YOLO's count of road users for the rural and highway
-    stretches (urban_objects), and a walk its title names (light_walks). No ghosts, signs, other walk or camera
-    checks (a GPS overlay and time stamp are read after it: overlay_signals)."""
+    stretches (urban_objects). No ghosts, signs, walking or camera checks (a GPS overlay and time stamp are read
+    after it: overlay_signals)."""
     duration = meta.get('duration') or len(sig['motion']) / FPS
     contact_sheet(path, duration, sheet_path)
     sig['parked'] = np.array(parked_edges(path, sig, work_dir), float).reshape(-1, 2)
@@ -5451,8 +5429,6 @@ def light_steps(path, sig, meta, work_dir, sheet_path):
     # highway in the middle; user, 2026-12-07: "highway stretch in the middle and urban areas at the start and end")
     if (urban := urban_objects(path)) is not None:
         sig['urban'], sig['street'] = urban[:, 0], urban[:, 1]
-    sig['walks'] = np.array(light_walks(sig) if LIGHT_WALK_TITLE.search(meta.get('title') or '') else [],
-                            float).reshape(-1, 2)
     sig['light'] = np.array(True)
 
 
@@ -15997,7 +15973,10 @@ def review(plan_path, port=None):
                 for e in (p.get('entries', []) if p['video'] == video else []):
                     for s in (e['segments'] if e.get('locality') == locality else []):
                         if (s['start'], s['end']) == (seg['start'], seg['end']) and not s.get('applied'):
-                            s['applied'] = True
+                            # when (was True before 2026-11-01 and, lost in e6f187b4, 2026-11-01..12-08): the day a
+                            # video was added, for the hub's "Videos added per day" (dashboards/added_videos.py),
+                            # which counts today's Applies before they are pushed
+                            s['applied'] = round(time.time())
                             save(plan)
                             return True
         return False
