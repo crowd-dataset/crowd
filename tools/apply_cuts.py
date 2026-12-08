@@ -291,7 +291,7 @@ def load_rates(path):
             if value and value[0]:
                 rates[video_id] = (float(value[0]), float(value[1]) if len(value) > 1 and value[1] else None)
         return rates
-    for row in pd.read_csv(path, dtype=str).itertuples(index=False):
+    for row in pd.read_csv(path, dtype=str, keep_default_na=False).itertuples(index=False):
         fps = video_timing.parse_rate(str(row.fps))
         if fps:
             duration = getattr(row, "duration", None)
@@ -321,6 +321,8 @@ def fetch_missing_rates(split_plans, csv_index):
     print(f"Exact rates of {len(missing)} videos not on this machine: reading them from the file server")
     fetch_rates.fetch(missing, RATES_CACHE_CSV)
     RATES.update({v: r for v, r in load_rates(RATES_CACHE_CSV).items() if v in missing})
+    for video_id in missing:  # looked up before (plans_from_files) without a rate
+        _video_info_cache.pop(video_id, None)
 
 
 def ntsc_fps(rounded_fps):
@@ -375,7 +377,8 @@ def probe_video_info(video_id):
             info = (fps, duration if duration > 0 and math.isfinite(duration) else None)
             break
 
-    _video_info_cache[video_id] = info
+    if info is not None:  # no rate is not kept: the rate may still come from the file server (fetch_missing_rates)
+        _video_info_cache[video_id] = info
     return info
 
 

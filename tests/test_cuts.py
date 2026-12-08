@@ -134,3 +134,25 @@ def test_fetch_missing_rates_reads_only_videos_without_video_or_rate(tmp_path, m
     ac.fetch_missing_rates(plans, index)
     assert sorted(asked) == ["gone", "remote"]
     assert ac.RATES["remote"] == (29.807, 60.0) and "gone" not in ac.RATES
+
+
+def test_late_file_of_a_video_not_on_this_machine_gets_the_fetched_rate(tmp_path, monkeypatch):
+    """A file that arrived after the mapping was cut, for a video not on this machine: the late-file check looks the
+    rate up first (none yet); the rate fetched from the file server afterwards must still be used for the split."""
+    from tools import apply_cuts as ac
+    from tools import fetch_rates
+    cache = tmp_path / "rates.csv"
+    monkeypatch.setattr(ac, "VIDEO_DIRS", [tmp_path / "no_videos"])
+    monkeypatch.setattr(ac, "RATES_CACHE_CSV", cache)
+    monkeypatch.setattr(ac, "RATES", {})
+    monkeypatch.setattr(ac, "_video_info_cache", {})
+    assert ac.probe_video_info("late") is None  # as in plans_from_files, before the fetch
+
+    def fake_fetch(ids, out, workers=3, log=print):
+        fetch_rates.write_rates(out, {"late": {"video_id": "late", "fps": "30000/1001", "duration": None,
+                                               "alias": "tue4"}})
+        return {}, []
+
+    monkeypatch.setattr(fetch_rates, "fetch", fake_fetch)
+    ac.fetch_missing_rates({("late", 0): {"video_id": "late", "from": "late_file"}}, {("late", 0): [object()]})
+    assert ac.probe_video_info("late") == (30000 / 1001, None)
