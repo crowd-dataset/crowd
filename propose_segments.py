@@ -7352,14 +7352,26 @@ NAME_LEAD = {'downtown', 'uptown', 'midtown', 'central', 'greater', 'old', 'hist
              'east', 'west', 'welcome', 'entering', 'leaving', 'driving', 'drive', 'arriving', 'back'}
 
 
+# ... or before one of these words, which make it the name of another place: "CAMBRIDGE HEATH STATION", a bus stop in
+# London, is no Cambridge (S2D8o1lsrd4; user, 2026-12-08: "London in title"), nor "Hollywood Hills", "Griffith
+# Observatory", "Hanover Parish Church", "Plymouth Township". Of 204 reviewed chapters with a town before a
+# capitalised word, 12 such were elsewhere and none in that town ("Tokyo Station", "Sydney CBD" are the town)
+NAME_TAIL = {'heath', 'circus', 'hills', 'heights', 'parish', 'township', 'area', 'mall', 'observatory', 'chowk',
+             'garden', 'gardens', 'street', 'sreet', 'st', 'road', 'rd', 'avenue', 'ave', 'lane', 'boulevard'}
+
+
 def part_of_name(name, loc, df):
     """Whether the locality named in a chapter follows another capitalised word, so that it is part of a longer
     name, a street or a neighbourhood (PvQnDdF145Q's batch: "Paseo Del Mar" and "Vista Del Mar" in Los Angeles and
-    "Corona Del Mar" in Newport Beach are no Del Mar); "Downtown Pasadena" or "City of Malibu" are the place."""
+    "Corona Del Mar" in Newport Beach are no Del Mar); "Downtown Pasadena" or "City of Malibu" are the place. Also
+    when a word of NAME_TAIL follows it."""
     row = add_video.get_existing_locality_row(df, *loc)[1]
     names = [loc[0]] + (add_video._parse_flat_list_cell(row['locality_aka']) if row is not None else [])
     for n in names:
         if (m := re.search(rf'(?<!\w){re.escape(str(n))}(?!\w)', name, re.I)):
+            if (after := re.match(r"[\s'’]*([\w.-]+)", name[m.end():])) \
+                    and after.group(1).lower().rstrip('.') in NAME_TAIL:
+                return True
             before = re.findall(r'[\w\'.-]+', name[:m.start()])
             return bool(before) and before[-1][:1].isupper() and before[-1].lower() not in NAME_LEAD
     return False
