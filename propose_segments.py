@@ -1960,7 +1960,12 @@ def propose(sig, p=PARAMS):
         keep[:end] = False
         notes.append(f'intro 0-{end / FPS:.0f}s (a map or title before the drive)')
     parked = np.asarray(sig['parked']).reshape(-1, 2) if 'parked' in sig else None  # see parked_edges
+    if (start := int(float(sig.get('drive_start', 0)))) > 0:  # see drive_start
+        keep[:start * FPS] = False
+        notes.append(f'parked at the start 0-{start}s (the overlay\'s speed under {START_SLOW_KMH} km/h)')
     for a, b in _runs(_stopped(moving, p)):
+        if a == 0 and start > 0:
+            continue
         at_edge = a == 0 or b == n
         limit = p['edge_stop_s'] if at_edge else p['mid_stop_s']
         if (b - a) / FPS <= limit:
@@ -3920,12 +3925,73 @@ def gps_track(video_id, duration, opening=None):
 
 GPS_STREAM_WAITS = (60, 300)  # see gps_track
 
+# a dashcam's speed: "15:00:13 2.1KM/H 22.90281 43.11429" (passeios_no_rio_com_uber's AZDOME), OCR reading the M
+# as N at times
+SPEED = re.compile(r'(?<![\d.])(\d{1,3}(?:[.,]\d)?)\s*K[MN]/?H\b', re.IGNORECASE)
+# where a light channel's drive starts by its overlay's speed (drive_start): passeios_no_rio_com_uber's drives
+# begin with the car parked or leaving its space for up to 80 s, the overlay at 0-5 km/h (GPS jitter: a parked car
+# reads up to 5), which the picture took for a wait in traffic and kept (kZkUHpCBmtI drives off at 0:52,
+# iTdJ0szG_MQ at 1:08; user, 2026-12-08: "car being stationary", then "Cut them" for every such start, 6 approved
+# drives' starts too)
+START_STILL_S = 10      # a still start of at least this long (the picture's motion) is read
+START_EVERY_S = 4       # a frame this often, from 0:00 ...
+START_PAST_S = 60       # ... to this long past the still start's end
+START_KMH = 5           # moving: two readings in a row (START_EVERY_S apart, one missed at most) this fast ...
+START_SLOW_KMH = 2      # ... and the drive starts at the last reading slower than this up to 3 readings before
+# them, else a reading before them (OCR losing a "0." reads 0.9 km/h as 9: kZkUHpCBmtI's 9.0 at 0:16 and 0:32, 3.0 at
+# 0:28; its 1.4 at 0:52, then 4.4, 10.4, 14.0). The starts the user trimmed: ljsn-x4qYDE 38 s (this: 48),
+# pRzY7qj8E3k 114 (112), z8xqz-yK-Ko 39 (44, its overlay unreadable to 0:44), otaNZlGwIxo 77 (none: 6-15 km/h read
+# while still, GPS jitter); kZkUHpCBmtI 52 (52)
 
-def overlay_signals(video_id, sig, duration, opening=None):
+
+def parse_speed(text):
+    """km/h a dashcam's overlay prints in a frame's text, else None."""
+    m = SPEED.search(text or '')
+    return float(m[1].replace(',', '.')) if m and float(m[1].replace(',', '.')) <= 250 else None
+
+
+def drive_start(video_id, sig, p=PARAMS):
+    """Second at which the drive starts by the overlay's speed (START_KMH) when the video starts with the car still
+    (START_STILL_S), else None: the overlay read every START_EVERY_S seconds over the still start and START_PAST_S
+    after it."""
+    moving = _rolling_median(sig['motion'], p['smooth_s'] * FPS) > p['moving_flow']
+    still = [b for a, b in _runs(_stopped(moving, p)) if a == 0 and b >= START_STILL_S * FPS]
+    if not still:
+        return None
+    try:
+        stream = hd_stream(video_id, still[0] / FPS + START_PAST_S + 1)
+        reads = [(t, v) for t in range(0, int(still[0] / FPS) + START_PAST_S, START_EVERY_S)
+                 if (v := parse_speed(_overlay_text(stream, t))) is not None]
+    except BotCheck:  # read again later (reread_overlay)
+        raise
+    except (RuntimeError, subprocess.TimeoutExpired, KeyError, ValueError) as e:
+        print(f'  the overlay\'s speed not read: {e}', flush=True)
+        return None
+    return _start_by_speed(reads)
+
+
+def _start_by_speed(reads):
+    """drive_start's second from [(t, km/h)] read every START_EVERY_S seconds, else None."""
+    for i, ((t, v), (u, w)) in enumerate(itertools.pairwise(reads)):
+        if v >= START_KMH and w >= START_KMH and u - t <= 2 * START_EVERY_S:
+            slow = [x for x, k in reads[:i] if k < START_SLOW_KMH and t - x <= 3 * START_EVERY_S]
+            start = slow[-1] if slow else max(t - START_EVERY_S, 0)
+            print(f'  the overlay\'s speed: the drive starts at {start} s', flush=True)
+            return start
+    return None
+
+
+def overlay_signals(video_id, sig, duration, opening=None, light=False):
     """sig's 'gps', 'clock', 'clock_cuts' and 'stamp' from the overlay in the picture (gps_track), when it has one,
-    and 'overlay': whether it was read ('read', 'none' or 'failed: why'; see reread_overlay)."""
+    and 'overlay': whether it was read ('read', 'none' or 'failed: why'; see reread_overlay). light: a light
+    channel's video (LIGHT_CHANNELS), whose overlay's speed also says where the drive starts (drive_start)."""
     gps, clock, stamp, failed = gps_track(video_id, duration, opening)
     sig['overlay'] = np.array(f'failed: {failed}' if failed else 'read' if gps or clock or stamp else 'none')
+    if light and (gps or clock):  # (0: read, no still start)
+        try:
+            sig['drive_start'] = np.array(drive_start(video_id, sig) or 0, float)
+        except BotCheck as e:  # left for reread_overlay
+            print(f'  the overlay\'s speed not read: {e}', flush=True)
     if gps or (gps := ocr_gps(sig)):
         sig['gps'] = np.array(gps, float)
         print(f'  GPS overlay: {len(gps)} positions', flush=True)
@@ -4213,12 +4279,20 @@ def reread_overlay(video_id, sig_path, meta, light=False):
     YouTube still asks to sign in: the run stops, and the next one asks again."""
     with np.load(sig_path) as z:
         done = str(z['overlay']) if 'overlay' in z.files else ''
-        if done in ('read', 'none') or (not done and not (light and 'gps' not in z.files and 'clock' not in z.files)):
+        shown = 'gps' in z.files or 'clock' in z.files
+        if light and shown and 'drive_start' not in z.files and not done.startswith('failed'):
+            # read before drive_start: only the start's speed
+            sig = {k: z[k] for k in z.files}
+            sig['drive_start'] = np.array(drive_start(video_id, sig) or 0, float)
+            np.savez_compressed(sig_path + '.tmp.npz', **sig)
+            os.replace(sig_path + '.tmp.npz', sig_path)
+            return
+        if done in ('read', 'none') or (not done and not (light and not shown)):
             return
         sig = {k: z[k] for k in z.files}
-    for k in ('gps', 'clock', 'clock_cuts', 'stamp'):
+    for k in ('gps', 'clock', 'clock_cuts', 'stamp', 'drive_start'):
         sig.pop(k, None)
-    overlay_signals(video_id, sig, (meta or {}).get('duration') or len(sig['motion']) / FPS)
+    overlay_signals(video_id, sig, (meta or {}).get('duration') or len(sig['motion']) / FPS, light=light)
     np.savez_compressed(sig_path + '.tmp.npz', **sig)
     os.replace(sig_path + '.tmp.npz', sig_path)
     if 'sign in' in str(sig['overlay']):
@@ -5391,7 +5465,7 @@ def analyse_video(video_id, out_dir, meta=None, signs=False, keep=False, triage=
             # ... and a GPS overlay and time stamp, which say where the drive is and where footage was cut out
             # (user, 2026-12-05: passeios_no_rio_com_uber's dashcam prints both; "was it used?"): a few frames of the
             # stream when the first show neither
-            overlay_signals(video_id, sig, meta.get('duration'))
+            overlay_signals(video_id, sig, meta.get('duration'), light=True)
             segments, notes = night_from_title(*propose(sig), sig, meta.get('title'))
             np.savez_compressed(os.path.join(out_dir, f'{video_id}_signals.npz'), **sig)
             print(step_times_line(time.time() - started), flush=True)
