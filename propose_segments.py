@@ -7258,12 +7258,16 @@ def chapter_localities(chapters, df, near_home=None, near=None, km=150, first=No
             loc = None  # from Sydney to Melbourne (it then looks the name up near the drive)
         # ... also with its state or country after a comma ("Medina, Texas": ODe2OYlGuP4; user, 2026-10-24)
         place = _one_script(re.sub(r",\s*[A-Z][\w'.-]*(?: [A-Z][\w'.-]*){0,2}$", '', place))
+        # ... and a name in another script before a comma ("Петрово, Этномир": chapter_place)
+        if not place.isascii() and (cp := chapter_place(place)) and not DASH_PLACE.fullmatch(cp):
+            place = cp
         # ... and of two towns side by side the first, else the second: "Gampel / Steg", "Leuk/Susten" (Bs8KDqeeSEE;
         # OpenStreetMap finds no town Leuk near Sion)
         two = re.fullmatch(r"(.+?)\s*/\s*([A-ZÀ-Þ][\w'.-]*(?: [A-ZÀ-Þ][\w'.-]*){0,2})", place)
         # (as a name is written: "MANDRIA VILLAGE" is Mandria)
         for one in (two.groups() if two else (place,)):
-            if not loc and near_home and re.fullmatch(r"(?:[A-ZÀ-Þ][\w'.-]*\s?){1,4}", one):
+            if not loc and near_home and (re.fullmatch(r"(?:[A-ZÀ-Þ][\w'.-]*\s?){1,4}", one)
+                                          or one == chapter_place(one) and not DASH_PLACE.fullmatch(one)):
                 plain = plain_place(one) if one.isupper() else one.strip()
                 loc = near_home(plain) or (plain != one.strip() and near_home(one.strip())) or None
         locs.append(loc)
@@ -10876,6 +10880,13 @@ def _one_script(name):
     return name
 
 
+# words of a street, square or road in Russian, Ukrainian and Belarusian chapters ("Улица Нариманова", "Сокольнический
+# Вал"): no town (see chapter_place)
+RU_STREET_WORDS = {'улица', 'ул', 'проспект', 'пр', 'переулок', 'пер', 'шоссе', 'площадь', 'пл', 'бульвар',
+                   'набережная', 'мост', 'парк', 'сквер', 'вал', 'тупик', 'проезд', 'аллея', 'дорога', 'трасса',
+                   'кольцо', 'вулиця', 'праспект', 'вуліца'}
+
+
 def chapter_place(name):
     """The place a chapter names, as a town is written ("Stanwell Park", "Kućište"), else None: a chapter of ordinary
     words ("Lunch break", "view to Korčula"), of a road or a bridge ("Sea Cliff Bridge", CHAPTER_NOT_STOP) or of a leg
@@ -10883,7 +10894,19 @@ def chapter_place(name):
     name = CHAPTER_PREFIX.sub('', str(name).strip()).strip(' .!')
     name = re.sub(r'\s*\([^)]*\)', '', name).strip()
     name = _one_script(name)
-    if DASH_PLACE.fullmatch(name) and len(name) > 3 and not re.search(r'\s+(?:to|→|->|–|—|-)\s+', name) \
+    # ... in Cyrillic (which ChapterTowns writes in Latin letters), each word capitalised, before a comma: "Петрово,
+    # Этномир", "Боровск" (ETxS5j6sXgI; user, 2026-12-08: "chapters show names of cities")
+    first = name.split(',')[0].strip()
+    other_script = bool(first) and not DASH_PLACE.fullmatch(name) \
+        and bool(re.fullmatch(r"[\u0400-\u04FF][\u0400-\u04FF'’.-]*(?: [\u0400-\u04FF][\u0400-\u04FF'’.-]*){0,3}",
+                              first)) \
+        and all(w[0].isupper() for w in first.split()) \
+        and not {w.lower().rstrip('.') for w in first.split()} & RU_STREET_WORDS \
+        and not first.isupper()  # nor a street, nor a ring road ("МКАД")
+    if other_script:
+        name = first
+    if (DASH_PLACE.fullmatch(name) or other_script) and len(name) > 3 \
+            and not re.search(r'\s+(?:to|→|->|–|—|-)\s+', name) \
             and not CHAPTER_NOT_STOP.search(name) and not LEG_ROAD.search(name) \
             and not all(ordinary(w) for w in re.split(r"[\s'’-]+", name.lower()) if w):
         return name
@@ -11878,7 +11901,17 @@ class ChapterTowns:
         # (also the video's town as written another way: "Puchenii Moșneni" is Puchenii-Moșneni, LDdA8b54Zqs)
         squash = lambda x: re.sub(r'[\W_]+', '', _name_key(x))  # noqa: E731 (spaces and hyphens aside)
         same = bool(loc) and squash(loc[0]) == squash(self.home[0])
-        return list(self.home[:3]) if same or _km(*self.home[3:5], hit[1], hit[2]) <= self.reach else loc
+        if same or _km(*self.home[3:5], hit[1], hit[2]) <= self.reach:
+            return list(self.home[:3])
+        # a town in Cyrillic in Latin letters, as the mapping writes Russian towns: "Петрово" is Petrovo (ETxS5j6sXgI)
+        # (its English name when that is the name in Latin letters: Совьяки is Sovyaki; not a translated word,
+        # "Красное" Red)
+        if loc and re.fullmatch(r"[\u0400-\u04FF\s'’.-]+", loc[0]):
+            spelt = re.sub(r"[^\W\d_]+", lambda w: w[0].capitalize(), _latin(loc[0]))
+            en = english(loc[0])
+            loc = [en if en and en.isascii() and difflib.SequenceMatcher(None, _name_key(en), _name_key(spelt)).ratio()
+                   >= 0.75 else spelt, *loc[1:]]
+        return loc
 
 
 def town_near(name, home, df=None, km=60, bare=False):
@@ -13104,6 +13137,10 @@ def process_channel(url, country, out_dir, pause_s=15, limit=None, download=True
             # is that town, as its sign would be (JszmgYHlqug, Lucerne: Hergiswil, Stans, Sarnen, Sachseln, Lungern;
             # user, 2026-11-13: "chapters show localities")
             base = named_ends[0] if named_ends else titled
+            # ... or of the towns the title names the best known (Borovsk, not one of Russia's many Petrovos)
+            if not base and (listed := several.get(p['video'])):
+                known = [(h[6] or 0, loc) for loc in listed if (h := _osm_place(loc[0], (_iso2(loc[2]),))) and h[0]]
+                base = max(known, key=lambda x: x[0])[1] if known else None
             # ... none: the first town of the chapters in the one country the title names ("Germany & Benelux 2023
             # Part 19 Dreis Tiefenbach - Bad Berleburg", its chapters 11 towns, had no locality: _rIglwjYAg8)
             if not base and len(named := title_countries(p['title'])) == 1 and (code := _iso2(named[0])):
@@ -13130,6 +13167,12 @@ def process_channel(url, country, out_dir, pause_s=15, limit=None, download=True
             if signs_from and len(stretches) < 2:
                 p['entries'] = signed  # no towns in the chapters: the signs' split stays
                 continue
+            # (a title's towns are checked by its chapters: one of them among the chapters' towns, else nothing)
+            if not titled and (listed := several.get(p['video'])):
+                if not {_name_key(loc[0]) for _, _, loc in stretches if loc} & {_name_key(x[0]) for x in listed}:
+                    continue
+                p['note'] = re.sub(r'; the title names [^;]*: set the locality', '', f"; {p['note'] or ''}")
+                p['note'] = p['note'].lstrip('; ')
             if signs_from:
                 p['note'] = re.sub(r'; localities from the town signs \(check them\): [^;]*', '', p['note'] or '')
             if not stretches:
@@ -13147,6 +13190,7 @@ def process_channel(url, country, out_dir, pause_s=15, limit=None, download=True
             p['entries'] = [{**x, 'chapters': True} for x in split_by_stretches(e['segments'], stretches)]
             p['note'] = (f"{p['note']}; localities from the chapters: "
                          + ', '.join(_stretch_label(a, loc) for a, _, loc in stretches)).lstrip('; ')
+    several = {}  # the towns a title names, of a video left to set by hand for that: split_chapters tries chapters
     split_chapters(new)
     unlocated = {p['video'] for p in new if len(p.get('entries') or []) == 1 and not p['entries'][0].get('locality')}
     # a named place ("Sun Rise at Al Khan Beach") is in some town: look it up on OpenStreetMap
@@ -13205,6 +13249,7 @@ def process_channel(url, country, out_dir, pause_s=15, limit=None, download=True
             if len(in_title) > 1:
                 p['note'] = (f"{p['note']}; the title names " + ' and '.join(loc[0] for loc in in_title)
                              + ': set the locality').lstrip('; ')
+                several[p['video']] = [list(loc) for loc in in_title]
                 continue
             found = next(iter(in_title.items()), None)
             if found and (start := route_start(found[0], found[1], description, df, home)):
@@ -13277,8 +13322,11 @@ def process_channel(url, country, out_dir, pause_s=15, limit=None, download=True
                              '(maybe there)').lstrip('; ')
     # ... and again for a video only that step located: its chapters' villages are looked up around the town its
     # description names ("Glarus Süd" for iAQelX1hQYU's chapters Matt, Elm, Matt, Schwanden; user, 2026-11-29)
+    # ... or whose title names several towns: its chapters naming them say where each is ("Петрово - Боровск -
+    # Петрово", ETxS5j6sXgI, its chapters Петрово, Совьяки, Боровск, Совьяки, Петрово; user, 2026-12-08: "chapters
+    # show names of cities, and title also mentions drive between localities")
     split_chapters([p for p in new if p['video'] in unlocated and len(p.get('entries') or []) == 1
-                    and p['entries'][0].get('locality')])
+                    and (p['entries'][0].get('locality') or p['video'] in several)])
     # a drive "from A to B" without chapters passes through A, B and the towns between: split it along its route
     for p in new:
         sig_path = os.path.join(out_dir, f"{p['video']}_signals.npz")
