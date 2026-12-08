@@ -11,14 +11,16 @@ segment_start), where F is the exact nominal rate of the upload's video stream (
 29807/1000; utils/core/video_timing.py): main.py trims each segment with MoviePy 1.0.3, whose ffmpeg pipe passes the
 upload's frames on one per 1/F. F is read from the original video (not OpenCV's average rate, e.g. 29.997 for a
 variable-rate upload, not MoviePy's printed rate, rounded to 29.81 for 29.807, and not the integer in the file name) and
-checked against the highest frame-count of the CSV. Without the video, F is guessed from the frame count or the cut
-times among the common rates only, so run this where the videos are.
+checked against the highest frame-count of the CSV. Without the video, F is read from the file server (below).
 
-    python -m tools.apply_cuts [--videos FOLDER ...] [--bbox FOLDER ...] [--rates FILE] [--allow-guessed-rate]
+    python -m tools.apply_cuts [--videos FOLDER ...] [--bbox FOLDER ...] [--rates FILE] [--no-fetch-rates]
+                               [--allow-guessed-rate]
 
-A source is split only with the exact rate: from its video (--videos, or the config's "videos") or from --rates (CSV
-video_id,fps[,duration], e.g. read from the file server's headers); otherwise it is skipped and listed in
-_output/skipped_no_rate.csv (run again with the video or its rate). Detection files that still cover more than their
+A source is split only with the exact rate: from its video (--videos, or the config's "videos"), from --rates (CSV
+video_id,fps[,duration]), or, for a video not on this machine, from the file server: ffprobe here reads only the
+header of the video over HTTPS (tools/fetch_rates.py; nothing is downloaded and nothing runs on lin4080), kept in
+_output/rates.csv so each video is read once (--no-fetch-rates to skip). A source with no exact rate from any of these
+is skipped and listed in _output/skipped_no_rate.csv. Detection files that still cover more than their
 segment (made before the cut was applied, or added after an earlier run) are split too, into the mapping's segments
 inside them (_output/late_files_log.csv), so running this again after new files arrive cuts those as well; a
 segment that already has its own file keeps it.
@@ -295,6 +297,30 @@ def load_rates(path):
             duration = getattr(row, "duration", None)
             rates[str(row.video_id)] = (fps, float(duration) if duration not in (None, "", "nan") else None)
     return rates
+
+
+# Exact rates read from the file server (tools/fetch_rates.py) are kept here, read at the start of every run and
+# added to when a video to cut is not on this machine, so each video is read from the server only once.
+RATES_CACHE_CSV = Path("_output/rates.csv")
+
+
+def local_video(video_id):
+    """True if {video_id}.mp4 is in one of the video folders."""
+    return any((Path(d) / f"{video_id}.mp4").is_file() for d in VIDEO_DIRS)
+
+
+def fetch_missing_rates(split_plans, csv_index):
+    """Read from the file server the exact rate of each video this run cuts that is neither on this machine nor in
+    RATES (tools/fetch_rates.py: ffprobe here reads only the video's header over HTTPS, nothing runs on lin4080), and
+    add them to RATES and RATES_CACHE_CSV. Videos the server does not have stay without a rate (skipped as before)."""
+    from tools import fetch_rates
+    videos = {plan["video_id"] for key, plan in split_plans.items() if csv_index.get(key)}
+    missing = sorted(v for v in videos if v not in RATES and not local_video(v))
+    if not missing:
+        return
+    print(f"Exact rates of {len(missing)} videos not on this machine: reading them from the file server")
+    fetch_rates.fetch(missing, RATES_CACHE_CSV)
+    RATES.update({v: r for v, r in load_rates(RATES_CACHE_CSV).items() if v in missing})
 
 
 def ntsc_fps(rounded_fps):
@@ -1266,7 +1292,7 @@ def split_csv_files(split_plans, csv_index=None):
         )
 
         if fps_source not in EXACT_FPS_SOURCES and not ALLOW_GUESSED_FPS:
-            print("  skipped: no exact rate (put the video in --videos or its rate in --rates)")
+            print("  skipped: no exact rate (not on the file server either; give its video or its rate)")
             skipped_no_rate.append({"source_csv": csv_info["path"].name, "video_id": plan["video_id"],
                                     "guessed_fps": round(fps, 6), "guessed_from": fps_source,
                                     "plan_from": plan.get("from", "cut")})
@@ -1346,11 +1372,16 @@ def main():
     parser.add_argument("--bbox", nargs="+", help="folders with the detection files, instead of the config data")
     parser.add_argument("--rates", help="exact frame rates per video (CSV video_id,fps[,duration] or rates.json), "
                                         "for videos not on this machine")
+    parser.add_argument("--no-fetch-rates", action="store_true",
+                        help="do not read missing rates from the file server (those sources are then skipped)")
     parser.add_argument("--allow-guessed-rate", action="store_true",
                         help="also split sources whose rate is only guessed (frame count, cut times, file name)")
     args = parser.parse_args()
     global ALLOW_GUESSED_FPS
     ALLOW_GUESSED_FPS = args.allow_guessed_rate
+    if RATES_CACHE_CSV.is_file():
+        RATES.update(load_rates(RATES_CACHE_CSV))
+        print(f"Exact rates read from the file server earlier ({RATES_CACHE_CSV}): {len(RATES)} videos")
     if args.rates:
         RATES.update(load_rates(args.rates))
         print(f"Exact rates from {args.rates}: {len(RATES)} videos")
@@ -1368,6 +1399,8 @@ def main():
     cut_videos = {video_id for video_id, _ in load_yes_cuts(CUT_TIMES_CSV)}
     split_plans.update(plans_from_files(csv_index, mapping_segments_by_video(OUTPUT_MAPPING_CSV), cut_videos,
                                         split_plans))
+    if not args.no_fetch_rates:
+        fetch_missing_rates(split_plans, csv_index)
     split_csv_files(split_plans, csv_index)
 
     print()

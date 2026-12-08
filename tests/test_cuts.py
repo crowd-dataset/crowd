@@ -106,3 +106,31 @@ def test_late_file_covering_cut_segments_is_planned(tmp_path, monkeypatch):
     # a file that matches its segment is left alone
     plans = ac.plans_from_files(index, {"vid": [(0, 100)]}, {"vid"}, {})
     assert plans == {}
+
+
+def test_fetch_missing_rates_reads_only_videos_without_video_or_rate(tmp_path, monkeypatch):
+    """Videos to cut that are not on this machine and have no rate are read from the file server (stubbed here) and
+    their rates used; videos with a local file or a known rate are not read."""
+    from tools import apply_cuts as ac
+    from tools import fetch_rates
+    videos = tmp_path / "videos"
+    videos.mkdir()
+    (videos / "local.mp4").write_bytes(b"")
+    cache = tmp_path / "rates.csv"
+    monkeypatch.setattr(ac, "VIDEO_DIRS", [videos])
+    monkeypatch.setattr(ac, "RATES_CACHE_CSV", cache)
+    monkeypatch.setattr(ac, "RATES", {"known": (25.0, None)})
+    asked = []
+
+    def fake_fetch(ids, out, workers=3, log=print):
+        asked.extend(ids)
+        fetch_rates.write_rates(out, {"remote": {"video_id": "remote", "fps": "29807/1000", "duration": 60.0,
+                                                 "alias": "tue4"}})
+        return {}, [{"video_id": "gone", "fps": None, "problem": "not on the file server"}]
+
+    monkeypatch.setattr(fetch_rates, "fetch", fake_fetch)
+    plans = {(v, 0): {"video_id": v} for v in ("local", "known", "remote", "gone", "no_csv")}
+    index = {(v, 0): [object()] for v in ("local", "known", "remote", "gone")}
+    ac.fetch_missing_rates(plans, index)
+    assert sorted(asked) == ["gone", "remote"]
+    assert ac.RATES["remote"] == (29.807, 60.0) and "gone" not in ac.RATES
