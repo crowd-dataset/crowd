@@ -4,7 +4,14 @@
 A candidate marked "yes" in cut_times.csv at time t splits its segment in the mapping into a part that ends at
 floor(t) and a part that starts at ceil(t), so one to two seconds around the cut are dropped. Parts shorter than
 MIN_SEGMENT_LENGTH_SEC are discarded. The detection CSV of the segment is split at the same frames, with frame
-numbers restarted at 1 and the true frame rate read from the video file (not the rounded one in the file name).
+numbers restarted at 1.
+
+Frame k of a detection CSV is at segment_start + (k - 1) / F in the upload, where F is the frame rate of the trimmed
+clip YOLO read: main.py trims each segment with MoviePy 1.0.3, which re-encodes it at a constant rate taken from
+ffmpeg's "tbr" (snapped to the 1000/1001 rate when within 0.01), whatever the upload's own timing. F is therefore read
+the same way, with MoviePy, from the original video (not OpenCV's average rate, e.g. 29.997 for a variable-rate upload
+whose clip was written at 30, and not the integer in the file name), and checked against the highest frame-count of the
+CSV.
 
     python -m tools.apply_cuts [--videos FOLDER ...] [--bbox FOLDER ...]
 
@@ -56,17 +63,23 @@ MIN_SEGMENT_LENGTH_SEC = 1
 
 CSV_CHUNKSIZE = 500_000
 
-# The fps in the CSV file name is rounded to an integer, but frame-count in
-# the CSV follows the true frame rate (e.g. 29.97). Using the rounded value
-# shifts the split point by about 0.03 s per second of video, i.e. several
-# seconds for long segments, so the true fps is resolved per segment:
-#   1. read from the original video file (VIDEO_DIRS), if available;
-#   2. otherwise inferred from the cut timestamps, which lie on the frame
-#      grid of the true fps (integer vs. NTSC 1000/1001 rate);
-#   3. otherwise inferred from the highest frame-count in the source CSV.
-# If none of these works, the rounded fps is used and the segment is
-# flagged as "filename_unverified" in the CSV split log (or skipped, if
-# SKIP_UNVERIFIED_FPS is True).
+# The fps in the CSV file name is an integer (int() of OpenCV's rate when the
+# segment was processed, so 29 for 29.97), but frame-count follows F, the rate
+# MoviePy wrote the trimmed clip at (see the docstring). Using another rate
+# moves the split point by (rate error) x (seconds into the segment), so F is
+# resolved per segment:
+#   1. read with MoviePy from the original video file (VIDEO_DIRS), as the
+#      trimming did, if the file is there and the CSV's highest frame-count
+#      does not contradict it;
+#   2. otherwise inferred from the highest frame-count in the source CSV
+#      (the clip has about duration x F frames);
+#   3. otherwise inferred from the cut timestamps, when they all lie on the
+#      frame grid of only one candidate rate (unreliable for variable-rate
+#      uploads, hence last).
+# Candidates for 2 and 3 are the file name's integer n and n + 1, each also at
+# the 1000/1001 (NTSC) rate. If none of these works, the file name's rate is
+# used and the segment is flagged "filename_unverified" in the CSV split log
+# (or skipped, if SKIP_UNVERIFIED_FPS is True).
 SKIP_UNVERIFIED_FPS = False
 FRAME_GRID_TOLERANCE = 0.05
 FRAME_COUNT_TOLERANCE = 2
@@ -240,23 +253,35 @@ def validate_paper_csv_columns(csv_path, columns):
 # TRUE FPS RESOLUTION
 # =========================
 
-_video_fps_cache = {}
+_video_info_cache = {}
 
 
 def ntsc_fps(rounded_fps):
     return float(rounded_fps) * 1000.0 / 1001.0
 
 
-def is_plausible_fps(true_fps, rounded_fps):
-    return abs(float(true_fps) - float(rounded_fps)) <= 1.0
+def candidate_fps(name_fps):
+    """Rates the clip may have had, from the file name's rate n: n and n + 1 (the name is int() of OpenCV's rate, so
+    29 for 29.97), each also at the 1000/1001 rate. A non-integer name is taken as it is."""
+    name_fps = float(name_fps)
+    if name_fps != int(name_fps):
+        return [name_fps]
+    out = []
+    for n in (int(name_fps), int(name_fps) + 1):
+        out += [float(n), ntsc_fps(n)]
+    return out
 
 
-def probe_video_fps(video_id):
-    """Return the unrounded fps of {video_id}.mp4, or None if not found."""
-    if video_id in _video_fps_cache:
-        return _video_fps_cache[video_id]
+def is_plausible_fps(true_fps, name_fps):
+    return -1.0 <= float(true_fps) - float(name_fps) <= 2.0
 
-    fps = None
+
+def probe_video_info(video_id):
+    """(fps, duration) of {video_id}.mp4 as MoviePy reads them when trimming (main.py), or None if no file."""
+    if video_id in _video_info_cache:
+        return _video_info_cache[video_id]
+
+    info = None
 
     for video_dir in VIDEO_DIRS:
         video_path = Path(video_dir) / f"{video_id}.mp4"
@@ -265,21 +290,36 @@ def probe_video_fps(video_id):
             continue
 
         try:
-            import cv2
+            from moviepy.video.io.ffmpeg_reader import ffmpeg_parse_infos
 
-            capture = cv2.VideoCapture(str(video_path))
-            value = float(capture.get(cv2.CAP_PROP_FPS))
-            capture.release()
+            parsed = ffmpeg_parse_infos(str(video_path))
+            fps = float(parsed["video_fps"])
+            duration = float(parsed.get("duration") or 0.0)
         except Exception as error:
             print(f"  could not read fps from {video_path}: {error}")
             continue
 
-        if value > 0 and math.isfinite(value):
-            fps = value
+        if fps > 0 and math.isfinite(fps):
+            info = (fps, duration if duration > 0 and math.isfinite(duration) else None)
             break
 
-    _video_fps_cache[video_id] = fps
-    return fps
+    _video_info_cache[video_id] = info
+    return info
+
+
+def clip_duration(original_start, original_end, video_duration=None):
+    """Length of the trimmed clip: to end_time - 1 (get_processed_csv_end_time), and, as in trim_video, at most to a
+    second before the end of the file."""
+    start = int(original_start)
+    end = get_processed_csv_end_time(original_start, original_end)
+    if video_duration:
+        end = min(end, max(video_duration - 1, start + 1))
+    return end - start
+
+
+def expected_frames(duration, fps):
+    """Frames MoviePy writes for a clip (one per 1/fps from 0 to the duration)."""
+    return math.ceil(duration * fps - 1e-6)
 
 
 def is_on_frame_grid(offset_sec, fps):
@@ -287,13 +327,12 @@ def is_on_frame_grid(offset_sec, fps):
     return abs(frames - round(frames)) <= FRAME_GRID_TOLERANCE
 
 
-def infer_fps_from_cut_times(cut_times, original_start, rounded_fps):
+def infer_fps_from_cut_times(cut_times, original_start, name_fps):
     """
-    Cut timestamps are frame times of the true fps, e.g. 230.13 s after the
+    Cut timestamps are frame times of the upload, e.g. 230.13 s after the
     segment start is frame 6897 at 29.97 fps but not a whole frame at 30 fps.
     Return the candidate that every cut agrees with, or None if ambiguous.
     """
-    candidates = [float(rounded_fps), ntsc_fps(rounded_fps)]
     offsets = [float(t) - float(original_start) for t in cut_times]
 
     if not offsets:
@@ -301,7 +340,7 @@ def infer_fps_from_cut_times(cut_times, original_start, rounded_fps):
 
     matching = [
         fps
-        for fps in candidates
+        for fps in candidate_fps(name_fps)
         if all(is_on_frame_grid(offset, fps) for offset in offsets)
     ]
 
@@ -323,68 +362,75 @@ def read_max_frame_count(csv_path):
     return max_frame
 
 
-def infer_fps_from_frame_count(csv_path, original_start, original_end, rounded_fps):
-    """
-    The source CSV covers original_start .. processed_end, so its highest
-    frame-count is close to duration * true_fps. Trailing frames without
-    detections can only lower it, so a value above the NTSC frame total
-    proves the integer rate, and a value right at the NTSC total points to
-    the NTSC rate. Anything lower is inconclusive.
-    """
-    max_frame = read_max_frame_count(csv_path)
+def contradicts_frame_count(max_frame, duration, fps):
+    """True if the CSV has a frame beyond the clip's last frame at this rate (frames without detections at the end
+    can only make the highest frame-count lower, never higher)."""
+    return max_frame is not None and max_frame > expected_frames(duration, fps) + FRAME_COUNT_TOLERANCE
 
-    if max_frame is None:
+
+def infer_fps_from_frame_count(max_frame, duration, name_fps):
+    """
+    The source CSV covers the whole clip, so its highest frame-count is at
+    most about duration * F, and equal to it when the last frames have
+    detections. Return the only candidate rate whose frame total the highest
+    frame-count reaches without exceeding, or None if inconclusive.
+    """
+    if max_frame is None or duration <= 0:
         return None
 
-    processed_end = get_processed_csv_end_time(original_start, original_end)
-    duration = processed_end - int(original_start)
+    matching = [
+        fps
+        for fps in candidate_fps(name_fps)
+        if abs(max_frame - expected_frames(duration, fps)) <= FRAME_COUNT_TOLERANCE
+    ]
 
-    ntsc_total = duration * ntsc_fps(rounded_fps)
-
-    if max_frame > ntsc_total + FRAME_COUNT_TOLERANCE:
-        return float(rounded_fps)
-
-    if max_frame >= ntsc_total - FRAME_COUNT_TOLERANCE:
-        return ntsc_fps(rounded_fps)
+    if len(matching) == 1:
+        return matching[0]
 
     return None
 
 
 def resolve_true_fps(plan, csv_info):
     """Return (fps, source) for the frame arithmetic of one source CSV."""
-    rounded_fps = float(csv_info["fps"])
+    name_fps = float(csv_info["fps"])
+    max_frame = read_max_frame_count(csv_info["path"])
 
-    video_fps = probe_video_fps(plan["video_id"])
+    video_info = probe_video_info(plan["video_id"])
 
-    if video_fps is not None:
-        if is_plausible_fps(video_fps, rounded_fps):
-            return video_fps, "video"
+    if video_info is not None:
+        video_fps, video_duration = video_info
+        duration = clip_duration(plan["original_start"], plan["original_end"], video_duration)
 
-        print(
-            f"  video fps {video_fps:.3f} does not match file name fps "
-            f"{csv_info['fps_token']}; ignoring video"
-        )
+        if not is_plausible_fps(video_fps, name_fps):
+            print(
+                f"  video fps {video_fps:.3f} does not match file name fps "
+                f"{csv_info['fps_token']}; ignoring video"
+            )
+        elif contradicts_frame_count(max_frame, duration, video_fps):
+            print(
+                f"  video fps {video_fps:.3f} gives {expected_frames(duration, video_fps)} frames, but the CSV "
+                f"has frame {int(max_frame)}; ignoring video"
+            )
+        else:
+            return video_fps, "video_moviepy"
 
-    grid_fps = infer_fps_from_cut_times(
-        cut_times=plan["cut_times"],
-        original_start=plan["original_start"],
-        rounded_fps=rounded_fps,
-    )
+    duration = clip_duration(plan["original_start"], plan["original_end"])
 
-    if grid_fps is not None:
-        return grid_fps, "cut_times"
-
-    count_fps = infer_fps_from_frame_count(
-        csv_path=csv_info["path"],
-        original_start=plan["original_start"],
-        original_end=plan["original_end"],
-        rounded_fps=rounded_fps,
-    )
+    count_fps = infer_fps_from_frame_count(max_frame, duration, name_fps)
 
     if count_fps is not None:
         return count_fps, "csv_frame_count"
 
-    return rounded_fps, "filename_unverified"
+    grid_fps = infer_fps_from_cut_times(
+        cut_times=plan["cut_times"],
+        original_start=plan["original_start"],
+        name_fps=name_fps,
+    )
+
+    if grid_fps is not None and not contradicts_frame_count(max_frame, duration, grid_fps):
+        return grid_fps, "cut_times"
+
+    return name_fps, "filename_unverified"
 
 
 # =========================
