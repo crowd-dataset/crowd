@@ -3119,8 +3119,12 @@ def lit_garages(path, duration, work_dir):
 # such a title GARAGE_SCENES every GARAGE_EVERY_S of the whole video, runs of CAR_PARK_RUN middles of three readings
 # at GARAGE_SURE or more cut. CLIP read b2pQQrn9TfM's car park 2:05-6:15 (the reviewer cut 2:02-6:33) and
 # 8CMtjFvaUmo's 1:25-4:45 (cut 0:50-4:51), 0.00-0.40 on the drive in and out
-CAR_PARK_TITLE = re.compile(r"(?i)\b(?:car ?park|parking (?:garage|structure|deck|house)|parkade|multi[- ]?stor(?:e)?y"
-                            r" (?:car )?park|parkhaus|parkeergarage)\b")
+# ... also a level of one, or one underground: "Driving Inside KCC Mall: 5th Level Parking to Notre Dame Avenue Exit"
+# (_yp1UIrxjis, pakat_travels; user, 2026-12-08: "drive inside of parking garage")
+CAR_PARK_TITLE = re.compile(r"(?i)\b(?:car ?park|parking (?:garage|structure|deck|house|level|building)|parkade"
+                            r"|multi[- ]?stor(?:e)?y (?:car )?park|parkhaus|parkeergarage"
+                            r"|(?:\d+(?:st|nd|rd|th)|top|upper|lower) (?:level|floor|deck) parking"
+                            r"|(?:underground|basement) (?:parking|car ?park))\b")
 CAR_PARK_RUN = 3
 
 
@@ -5466,6 +5470,10 @@ def analyse_video(video_id, out_dir, meta=None, signs=False, keep=False, triage=
             # (user, 2026-12-05: passeios_no_rio_com_uber's dashcam prints both; "was it used?"): a few frames of the
             # stream when the first show neither
             overlay_signals(video_id, sig, meta.get('duration'), light=True)
+            # ... and the inside of a car park its title names (_yp1UIrxjis), as on the full path
+            if CAR_PARK_TITLE.search(meta.get('title') or ''):
+                sig['garage'] = np.array(car_park_stretches(path, meta.get('duration'), work_dir),
+                                         float).reshape(-1, 2)
             segments, notes = night_from_title(*propose(sig), sig, meta.get('title'))
             np.savez_compressed(os.path.join(out_dir, f'{video_id}_signals.npz'), **sig)
             print(step_times_line(time.time() - started), flush=True)
