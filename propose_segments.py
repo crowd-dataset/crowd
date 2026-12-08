@@ -13897,12 +13897,16 @@ background:#fff;color:#222;font-size:13px;cursor:pointer}
           {% set known = p.entries | selectattr('locality') | map(attribute='locality') | list %}
           {%- set c = e.locality[2] if e.locality else known[0][2] if known else video_country[p.video] %}
           {%- if c %}<option selected>{{ c }}</option>{% endif %}</select>
-        <span class="locstatus guess">{% if e.guessed %}guessed from title{% elif not e.locality %}
+        {#- a guessed locality says too whether it is in the mapping or new (user, 2026-12-08, JFEj6V4h74U: "guessed
+            from title" only, and "in mapping" only once changed) #}
+        {%- set is_new = e.locality and e.locality | tojson in new_localities %}
+        <span class="locstatus guess">{% if e.guessed %}guessed from title · {{ 'new locality: created on Apply'
+          if is_new else '✓ in the mapping' }}{% elif not e.locality %}
           ⚠ not set: approved segments cannot be added{% endif %}</span>
         {% if not e.segments %}<button class="drop" data-video="{{ p.video }}" data-entry="{{ ei }}"
           onclick="dropGroup(this)" title="this group has no segments: remove it">✕ remove</button>{% endif %}
-        <div class="locrow"><div class="locmap"{% if e.locality and e.locality | tojson in new_localities %}
-             data-new="1"{% endif %}></div>
+        <div class="locrow"><div class="locmap"{% if is_new %} data-new="1"{% elif e.guessed and e.locality %}
+             data-known="1"{% endif %}></div>
         {%- set shown = signs.get(p.video, {}).get(ei) %}{% if shown %}
           <div class="locsigns">{% for t, kind in shown %}
             <figure><a href="signframe/{{ p.video }}/{{ t }}.jpg" target="_blank" rel="noopener"
@@ -14567,7 +14571,23 @@ async function showMap(box, isNew) {
   // corrected name's and put the marker 60 km off (xKSV3YwBNrI; user, 2026-10-28)
   const ticket = box.dataset.mapTicket = String(+(box.dataset.mapTicket || 0) + 1);
   map.innerHTML = '';
-  if (!isNew) return;
+  // a locality of the mapping: where the mapping has it, to see it is the town meant (user, 2026-12-08)
+  if (!isNew) {
+    const known = new URLSearchParams({ locality: box.querySelector('.loc-name').value.trim(),
+      state: box.querySelector('.loc-state').value.trim(), country: box.querySelector('.loc-country').value,
+      known: 1 });
+    let res, out;
+    try { res = await fetch('where?' + known); out = await res.json(); } catch (e) { return; }
+    if (box.dataset.mapTicket !== ticket || !res.ok) return;
+    map.innerHTML = '<span class="where"></span><div class="leafmap"></div>';
+    map.querySelector('.where').textContent = `in the mapping at ${out.lat.toFixed(4)}, ${out.lon.toFixed(4)}`;
+    if (!window.L) return;
+    const leaf = L.map(map.querySelector('.leafmap'), { scrollWheelZoom: false }).setView([out.lat, out.lon], 11);
+    L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',
+                { maxZoom: 18, attribution: '&copy; OpenStreetMap contributors' }).addTo(leaf);
+    L.marker([out.lat, out.lon]).addTo(leaf);
+    return;
+  }
   const q = new URLSearchParams({ locality: box.querySelector('.loc-name').value.trim(),
     state: box.querySelector('.loc-state').value.trim(), country: box.querySelector('.loc-country').value,
     video: box.dataset.video, entry: box.dataset.entry });
@@ -14613,6 +14633,13 @@ async function showMap(box, isNew) {
   marker.on('dragend', () => { const { lat, lng } = marker.getLatLng(); setAt(lat, lng); });
 }
 document.querySelectorAll('.locmap[data-new]').forEach(m => showMap(m.closest('.locbox'), true));
+// (when it comes into view: a batch has 80 such maps)
+const knownMaps = new IntersectionObserver(seen => seen.forEach(x => {
+  if (!x.isIntersecting) return;
+  knownMaps.unobserve(x.target);
+  if (!x.target.innerHTML) showMap(x.target.closest('.locbox'), false);
+}), { rootMargin: '300px' });
+document.querySelectorAll('.locmap[data-known]').forEach(m => knownMaps.observe(m));
 const esc = x => String(x).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
 // English for text in another language, marked with its language; the original on hover, and in its place on a
 // click (and back) (translate; user, 2026-10-20)
@@ -15572,9 +15599,16 @@ def review(plan_path, port=None):
 
     @app.route('/where')
     def where():
-        """Coordinates of a locality not in the mapping yet: where the marker was dragged to, else found as the
-        add-video form will find them."""
+        """Coordinates of a locality not in the mapping yet (or with known=1, of one in it): where the marker was
+        dragged to, else found as the add-video form will find them."""
         locality, country = request.args.get('locality', ''), request.args.get('country', '')
+        if request.args.get('known'):  # a mapping locality: where the mapping has it (showMap)
+            _, row = add_video.get_existing_locality_row(add_video.load_csv(add_video.FILE_PATH), locality,
+                                                         request.args.get('state') or None, country)
+            try:
+                return jsonify(lat=float(row['lat']), lon=float(row['lon']))
+            except (TypeError, KeyError, ValueError):
+                return jsonify(error=f'{locality}, {country} has no coordinates in the mapping'), 404
         p = next((p for p in load() if p['video'] == request.args.get('video') and 'entries' in p), None)
         entry = int(request.args.get('entry', -1))
         if p and 0 <= entry < len(p['entries']) and p['entries'][entry].get('at'):
