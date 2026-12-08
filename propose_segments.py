@@ -2175,6 +2175,9 @@ def propose(sig, p=PARAMS):
     for a, b, v in gps_speedups(sig):
         keep[int(a * FPS):int(b * FPS)] = False
         notes.append(f'sped up {a:.0f}-{b:.0f}s: the GPS overlay moves at {v:.0f} km/h')
+    if str(sig.get('overlay', '')).startswith('failed'):  # see reread_overlay
+        notes.append(f"the overlay (GPS, time stamp) could not be read ({str(sig['overlay'])[8:80]}): check the "
+                     'places and the cuts by eye')
     for t, d in gps_jumps(sig):
         notes.append(f'the GPS overlay jumps {d:.1f} km at {int(t) // 60}:{int(t) % 60:02d}: footage cut out? check')
     if 'std' in sig:
@@ -3868,10 +3871,10 @@ def clock_cuts(sig, p=PARAMS):
 def gps_track(video_id, duration, opening=None):
     """([(t, lat, lon)] read from a GPS overlay in the picture or None, [(t, clock seconds)] read from a time stamp
     in it, [(t, seconds since 2000)] from a time and date stamp to the minute: parse_stamp), all empty when the
-    first frames show none. Frames come from the 720p stream (the 240p copy is too
-    small to read), so only a few are fetched."""
+    first frames show none, and why the stream could not be read (else None). Frames come from the 720p stream (the
+    240p copy is too small to read), so only a few are fetched."""
     if not shutil.which('tesseract') or not duration:
-        return None, [], []
+        return None, [], [], None
     # ... or the opening's frames, read by EasyOCR (opening_texts), show coordinates the probes missed
     # (aEIGIgrxOgM; user, 2026-10-20: "this should be done for all videos where coordinates are available")
     seen = any(parse_gps(' '.join(x)) for x in (opening or {}).values())
@@ -3891,7 +3894,7 @@ def gps_track(video_id, duration, opening=None):
         # (the probes gps_probe read at the triage, when it did)
         texts = _PROBED.pop(video_id, None) or [(t, _overlay_text(stream, t)) for t in GPS_PROBE_S if t < duration]
         if not seen and not any(parse_gps(x) or parse_clock(x) or parse_stamp(x) for _, x in texts):
-            return None, [], []
+            return None, [], [], None
         # at most ~200 frames: a 3-hour road trip read every 30 s printed nothing for 45 min and was stopped as
         # stuck (1D9hw6ob380); a line every 50 frames shows it is going
         every = max(GPS_EVERY_S, int(duration / 200))
@@ -3900,9 +3903,10 @@ def gps_track(video_id, duration, opening=None):
             texts.append((t, _overlay_text(stream, t)))
             if k % 50 == 0:
                 print(f'  reading the overlay: {k} of {len(times)} frames', flush=True)
+    # (BotCheck too: the signals are kept, and reread_overlay asks again before the video is proposed)
     except (RuntimeError, subprocess.TimeoutExpired, KeyError, ValueError) as e:
         print(f'  GPS overlay not read: {e}', flush=True)
-        return None, [], []
+        return None, [], [], str(e)[-160:] or type(e).__name__
     texts.sort()
     clock = [(t, c) for t, x in texts if (c := parse_clock(x)) is not None]
     stamp = [(t, c) for t, x in texts if (c := parse_stamp(x)) is not None]
@@ -3911,15 +3915,17 @@ def gps_track(video_id, duration, opening=None):
     # points a car could have driven to from the one most others agree with: that dropped the later drives of a
     # video joined from several, xowRRb32D2k's Pugachyov part; JyHYb3g7wxs began with 29.26695 for 49.26695)
     kept = gps_stretches(track, clean=False)
-    return (kept if len(kept) >= 2 else None), clock, stamp
+    return (kept if len(kept) >= 2 else None), clock, stamp, None
 
 
 GPS_STREAM_WAITS = (60, 300)  # see gps_track
 
 
 def overlay_signals(video_id, sig, duration, opening=None):
-    """sig's 'gps', 'clock', 'clock_cuts' and 'stamp' from the overlay in the picture (gps_track), when it has one."""
-    gps, clock, stamp = gps_track(video_id, duration, opening)
+    """sig's 'gps', 'clock', 'clock_cuts' and 'stamp' from the overlay in the picture (gps_track), when it has one,
+    and 'overlay': whether it was read ('read', 'none' or 'failed: why'; see reread_overlay)."""
+    gps, clock, stamp, failed = gps_track(video_id, duration, opening)
+    sig['overlay'] = np.array(f'failed: {failed}' if failed else 'read' if gps or clock or stamp else 'none')
     if gps or (gps := ocr_gps(sig)):
         sig['gps'] = np.array(gps, float)
         print(f'  GPS overlay: {len(gps)} positions', flush=True)
@@ -4196,6 +4202,27 @@ def reread_opening(video_id, sig_path, out_dir):
     if texts:
         sig['screen_text'] = np.array(json.dumps({f'{t:.0f}': x for t, x in texts.items()}))
         np.savez_compressed(sig_path, **sig)
+
+
+def reread_overlay(video_id, sig_path, meta, light=False):
+    """Read a video's overlay (GPS, time stamp: overlay_signals) again before it is proposed when the analysis could
+    not (its stream refused) or, on a light channel (LIGHT_CHANNELS), when the signals were saved before its overlay
+    was read (2026-12-05): passeios_no_rio_com_uber's dashcam prints its position and clock, but 232 of its videos
+    were proposed without them and 34 more lost them to "YouTube asked this machine to sign in" (iTdJ0szG_MQ;
+    user, 2026-12-08: "gps was not used for localities ... timestamps were not used to detect jumps"). BotCheck when
+    YouTube still asks to sign in: the run stops, and the next one asks again."""
+    with np.load(sig_path) as z:
+        done = str(z['overlay']) if 'overlay' in z.files else ''
+        if done in ('read', 'none') or (not done and not (light and 'gps' not in z.files and 'clock' not in z.files)):
+            return
+        sig = {k: z[k] for k in z.files}
+    for k in ('gps', 'clock', 'clock_cuts', 'stamp'):
+        sig.pop(k, None)
+    overlay_signals(video_id, sig, (meta or {}).get('duration') or len(sig['motion']) / FPS)
+    np.savez_compressed(sig_path + '.tmp.npz', **sig)
+    os.replace(sig_path + '.tmp.npz', sig_path)
+    if 'sign in' in str(sig['overlay']):
+        raise BotCheck('YouTube asked this machine to sign in (the GPS overlay)')
 
 
 def opening_texts(video_id, start=1, upto=61, step=None, keep_dir=None):
@@ -12656,6 +12683,11 @@ def process_channel(url, country, out_dir, pause_s=15, limit=None, download=True
         analysed = os.path.exists(sig_path)
         if analysed:
             reread_opening(vid, sig_path, out_dir)
+            try:
+                reread_overlay(vid, sig_path, meta, light)
+            except BotCheck as e:
+                stopped = f'YouTube asks to sign in ({e})'
+                break
         reason = skip_note = None
         if analysed:
             reason = video_reason(vid, out_dir, sig_path, meta, plan)
