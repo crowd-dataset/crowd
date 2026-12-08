@@ -9124,6 +9124,9 @@ _DASH_TOWN = rf"([{CAPITALS}][\w'’.-]*(?: [{CAPITALS}][\w'’.-]*){{0,3}})(?:\
 # 2026-11-13: "title shows drive between 2 localities"), "Aix en Provence", "Stratford upon Avon"
 _JOIN = r"(?:de|del|della|di|da|do|dos|das|du|des|la|le|les|el|en|sur|upon|am|an|im|y)"
 _NAME = r"[A-Z][\w'’.-]*(?: (?:" + _JOIN + r" )?[A-Z][\w'’.-]*){0,3}"  # a place's name in a drive's title
+# a channel's numbering before a title of the drive: "Video 984 Beachport To Robe SA - Part 2/2" (CYXz438Tojw,
+# travellingvikings; user, 2026-12-08: "drive between 2 towns in title")
+_SERIES_LEAD = r"(?:(?i:video|vid|episode|ep|day|vlog)\.?\s*#?\d+\s*[:.|–-]?\s+|#\d+\s*[:.|–-]?\s+)?"
 # a title that says in Bosnian, Croatian or Serbian that it is driven ("vožnja autom", "regionalni put R420"), or opens
 # with the road or the drive ("Put Kaluđerica - Petrovo", "Vožnja Banja Vrućica - Teslić")
 _DRIVEN_SH = (r"(?:^(?i:put|vo[žz]nja)\s+|\b(?i:vo[žz]nj[aeiu]|autom(?:obilom)?|auto-?put|autocest[aei]|"
@@ -9149,7 +9152,9 @@ FROM_TO = (re.compile(r"\bfrom\s+(.+?)\s+to(?:wards?)?\s+(.+?)" + _END, re.I),
                       r"\s+(?i:drive|driving|road ?trip|cruise)\b"),
            # or a title made of the drive and what follows: "Lilongwe to Mponela - M1 Upgrade Status" (iWbS0H_Prdc)
            # ... "To" too: "Lake George To New York City ( Full Video)" (6cAuDtDOx3Q; user, 2026-10-16)
-           re.compile(r"^(?!(?:Welcome|Back|Return|Road|Guide|Dusk|Dawn|Day|Night|"
+           re.compile(r"^" + _SERIES_LEAD + r"(?!(?:Welcome|Back|Return|Road|Guide|Dusk|Dawn|Day|Night|"
+                      # ... nor how one goes: "Day 15 Trip to Guest Services", "Video 1053 Walk to Remarkable Rocks"
+                      r"Trip|Walk|Walking|Hike|Ride|Ferry|Flight|"
                       r"Sunset|Sunrise|Morning|Evening|Sea)\b)"
                       r"(" + _NAME + r")\s+[Tt]o\s+(" + _NAME + r")"
                       # ... with its state before a bar: "Markleeville to Coleville, California | …" (KtklybdiN50;
@@ -12036,14 +12041,6 @@ def plan_lock(plan_path):
             yield
         finally:
             fcntl.flock(f, fcntl.LOCK_UN)
-
-
-def apply_lock_path(plan_path):
-    """The file a review page holds locked through each Apply (review_hub.not_applying): an Apply writes a segment to
-    the mapping and then marks it applied in the plan, holding neither lock in between, and the hub stopped a page
-    right there to restart it with new review code (LjW6xBwuZbo, 2026-12-08: in the mapping, not marked, "overlaps
-    existing segment" at the next Apply). The OS lets go of it when the page stops."""
-    return plan_path + '.apply.lock'
 
 
 def one_end_city(title, df, home=None):
@@ -15923,29 +15920,25 @@ def review(plan_path, port=None):
             return jsonify(log=['an Apply is already running on this page: wait for it'],
                            error='an Apply is already running on this page: wait for it'), 409
         log = []
-        # held to the end, so the hub stops this page only between Applies (apply_lock_path); it waits here only
-        # while the hub is stopping the page
-        with open(apply_lock_path(plan_path), 'w') as busy:
-            fcntl.flock(busy, fcntl.LOCK_EX)
-            try:
-                _apply(load(), log)
-            except Exception as ex:  # an answer either way, or the page waits for ever
-                log.append(f'stopped: {ex}')
-                return jsonify(log=log, error='\n'.join(log)), 500
-            finally:
-                applying.release()
-            # a group added and never used would keep its video on the page with nothing to decide (5f3r-Q3Wtrc);
-            # and the rejections are done: off the page from now on, as the applied ones
-            with plan_lock(plan_path):
-                plan = load()
-                for p in plan:
-                    if 'entries' in p:
-                        p['entries'] = [e for e in p['entries'] if e['segments']]
-                        for e in p['entries']:
-                            for seg in e['segments']:
-                                if seg.get('decision') == 'reject':
-                                    seg['done'] = True
-                save(plan)
+        try:
+            _apply(load(), log)
+        except Exception as ex:  # an answer either way, or the page waits for ever
+            log.append(f'stopped: {ex}')
+            return jsonify(log=log, error='\n'.join(log)), 500
+        finally:
+            applying.release()
+        # a group added and never used would keep its video on the page with nothing to decide (5f3r-Q3Wtrc);
+        # and the rejections are done: off the page from now on, as the applied ones
+        with plan_lock(plan_path):
+            plan = load()
+            for p in plan:
+                if 'entries' in p:
+                    p['entries'] = [e for e in p['entries'] if e['segments']]
+                    for e in p['entries']:
+                        for seg in e['segments']:
+                            if seg.get('decision') == 'reject':
+                                seg['done'] = True
+            save(plan)
         return jsonify(log=log or ['nothing to add'])
 
     def near_others(p, e):
