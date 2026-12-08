@@ -10,6 +10,7 @@ so batches appear while run_channels.py adds videos and drop off once everything
 "Push the mapping" commits mapping.csv as it is here onto GitHub's main and pushes it.
 """
 import contextlib
+import fcntl
 import io
 import json
 import os
@@ -214,6 +215,22 @@ check (from 04:45, after 50 new reviews) found in your reviews, with rule change
 </body></html>"""
 
 
+@contextlib.contextmanager
+def not_applying(name):
+    """True when batch name's review page is not in an Apply, and then none starts there until the block ends (its
+    Apply waits for this lock): a page is stopped only between Applies (ps.apply_lock_path). False when one runs."""
+    with open(ps.apply_lock_path(os.path.join(rc.ROOT, name, 'plan.json')), 'w') as f:
+        try:
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            yield False
+            return
+        try:
+            yield True
+        finally:
+            fcntl.flock(f, fcntl.LOCK_UN)
+
+
 def stop_finished_pages():
     """Stop the review pages of batches with nothing left to review: they stayed up for days (user, 2026-10-17);
     /open starts one again. Only an hour after the plan last changed: a page went offline right after its last
@@ -224,9 +241,12 @@ def stop_finished_pages():
         plan = os.path.join(rc.ROOT, name, 'plan.json')
         if proc.poll() is None and (rc.review_counts(name)[0] or time.time() - os.path.getmtime(plan) < 3600):
             continue
-        with ps.plan_lock(plan), ps.plan_lock(add_video.FILE_PATH):
-            proc.terminate()
-            proc.wait()
+        with not_applying(name) as idle:
+            if not idle:
+                continue
+            with ps.plan_lock(plan), ps.plan_lock(add_video.FILE_PATH):
+                proc.terminate()
+                proc.wait()
         del servers[name]
 
 
@@ -463,10 +483,14 @@ def open_batch(name):
     proc, port = servers.get(name, (None, None))
     # a page started before the review code last changed starts again with it (user, 2026-10-19: the player stayed
     # small on open pages), under the locks a page writes with, so none stops mid-Apply
+    # and only between Applies: one stopped mid-Apply left a segment in the mapping not marked applied (LjW6xBwuZbo,
+    # 2026-12-08); while one runs, the page as it is (new code at the next open)
     if proc is not None and proc.poll() is None and started.get(name, 0) < os.path.getmtime(ps.__file__):
-        with ps.plan_lock(add_video.FILE_PATH), ps.plan_lock(os.path.join(rc.ROOT, name, 'plan.json')):
-            proc.terminate()
-            proc.wait()
+        with not_applying(name) as idle:
+            if idle:
+                with ps.plan_lock(add_video.FILE_PATH), ps.plan_lock(os.path.join(rc.ROOT, name, 'plan.json')):
+                    proc.terminate()
+                    proc.wait()
     if proc is None or proc.poll() is not None:
         with socket.socket() as s:
             s.bind((HOST, 0))
