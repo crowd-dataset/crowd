@@ -25,6 +25,9 @@ DAYS = 10
 WORK = os.path.expanduser('~/dataset-page/work')
 OUT = str(Path(__file__).resolve().parent.parent / '_output/proposals/added_videos.json')
 PLANS = str(Path(__file__).resolve().parent.parent / '_output/proposals')  # the review plans, CHANNEL/plan.json
+MAPPING = str(Path(__file__).resolve().parent.parent / 'mapping.csv')  # the one the review pages on mini apply to
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from utils.analytics.contributors import MAIN, video_ids  # noqa: E402  (mapping.csv's: Pavlo)
 
 
 def applied_times(plans=PLANS):
@@ -56,18 +59,36 @@ def applied_times(plans=PLANS):
     return times
 
 
-def build(work=WORK, out=OUT, today=None, plans=PLANS):
+def build(work=WORK, out=OUT, today=None, plans=PLANS, mapping=MAPPING):
     today = today or date.today()
     days = [(today - timedelta(days=i)).isoformat() for i in range(DAYS)]
     applied = applied_times(plans)
     counts = collections.defaultdict(collections.Counter)  # day -> who -> videos
-    with open(os.path.join(work, 'analysis_data', 'video_contributors.csv'), newline='', encoding='utf-8') as f:
+    known = set()
+    contributors = os.path.join(work, 'analysis_data', 'video_contributors.csv')
+    with open(contributors, newline='', encoding='utf-8') as f:
         for r in csv.DictReader(f):
+            known.add(r['video'])
             added = datetime.fromisoformat(r['added_utc'].replace('Z', '+00:00')).timestamp()
             # a later Apply is another segment of a video added before
             day = datetime.fromtimestamp(min(added, applied.get(r['video'], added))).date().isoformat()
             if day in days:
                 counts[day][r['contributor']] += 1
+    # added since analysis.py last made video_contributors.csv: the day's reviews before the next night (user,
+    # 2026-12-08: "Tue 8 Dec (so far) shows nothing"): the videos of MAPPING it lacks, on the day of their first Apply
+    # or form save, or else (applied before Applies had a time again, 2026-12-08) the day it was made; and form saves
+    # not merged into MAPPING yet. On mini both go to Pavlo's files (mapping.csv, mapping-pavlo.csv)
+    made = datetime.fromtimestamp(os.path.getmtime(contributors)).date().isoformat()
+    try:
+        with open(mapping, encoding='utf-8') as f:
+            new = video_ids(f.read()) - known
+    except OSError:
+        new = set()
+    new |= {v for v, t in applied.items() if v not in known and datetime.fromtimestamp(t).date().isoformat() >= made}
+    for video in new:
+        day = datetime.fromtimestamp(applied[video]).date().isoformat() if video in applied else made
+        if day in days:
+            counts[day][MAIN] += 1
     total = sum(counts.values(), collections.Counter())
     data = dict(built=time.time(), people=[who for who, _ in total.most_common()],
                 days=[dict(day=d, counts=dict(counts[d])) for d in days])
