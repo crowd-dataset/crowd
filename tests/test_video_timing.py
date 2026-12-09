@@ -130,3 +130,37 @@ def test_same_frames_as_moviepy(uploads, name, start):
     finally:
         clip.close()
     assert pictures(uploads[name], start, len(truth)) == truth
+
+
+def test_segment_start_measured_once(uploads, monkeypatch):
+    # the clock of a segment is worked out once per start, not on every frame (crowd-jaywalking: 100x slower)
+    calls = []
+    original = vt.FrameReader._lead
+
+    def counting(self, time_s):
+        calls.append(time_s)
+        return original(self, time_s)
+
+    monkeypatch.setattr(vt.FrameReader, "_lead", counting)
+    assert pictures(uploads["c2997"], 7, 200) == list(range(210, 410))
+    assert len(calls) == 1
+
+
+def test_piece_after_the_segment_start_with_start_lead(uploads, tmp_path):
+    # a piece of the upload that begins after the segment start: the start's lead is measured on the whole upload
+    rate, start = 30000 / 1001, 17
+    first_in_piece = 545  # upload frame the piece begins with (about 1 s after the start's frame 510)
+    piece = tmp_path / "piece.mp4"
+    subprocess.run([imageio_ffmpeg.get_ffmpeg_exe(), "-y", "-loglevel", "error", "-i", str(uploads["c2997"]), "-vf",
+                    f"select='gte(n\\,{first_in_piece})'", "-fps_mode", "passthrough", "-c:v", "libx264", "-crf", "10",
+                    "-pix_fmt", "yuv420p", str(piece)], check=True)
+    with vt.FrameReader(uploads["c2997"]) as whole:
+        lead = whole.segment_lead(start)
+    with vt.FrameReader(piece) as own:
+        own.frame_at(0.0)
+        piece_start = own.last_time  # the piece's own time of its first frame
+    offset = first_in_piece / rate - piece_start  # its first timestamp in the upload, less its own
+    with vt.FrameReader(piece, rate=rate, offset=offset) as reader:
+        got = [number(reader.frame_at(vt.detection_time(start, k, rate) - offset, segment_start=start - offset,
+                                      start_lead=lead)) for k in range(40, 100)]
+    assert got == list(range(510 + 39, 510 + 99))

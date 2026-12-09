@@ -171,6 +171,7 @@ class FrameReader:
         self._shown = None  # (timestamp, frame) of the last frame returned or passed
         self._next = None  # (timestamp, frame) decoded but after the last time asked for
         self._phase: dict[float, float] = {}  # segment start -> first frame time at or after it, minus the start
+        self._clocks: dict = {}  # (segment start, start_lead) -> (anchor, e, first slot): see _clock
         self._rate: Optional[float] = float(rate) if rate else None
         self.offset = float(offset)
         self.last_time: Optional[float] = None  # timestamp (s) of the frame frame_at returned last
@@ -229,35 +230,62 @@ class FrameReader:
             self._phase[segment_start] = (nxt[0] - segment_start) % (1.0 / self.rate) if nxt else 0.0
         return self._phase[segment_start]
 
+    def segment_lead(self, segment_start: float) -> Optional[float]:
+        """Time (s) from `segment_start` to the first frame at or after it, not modulo a frame (more than a frame when
+        the start is in a gap of a variable-rate upload); None if no frame follows. Measure it on a file that holds
+        the segment start and pass it as frame_at(..., start_lead=) to a reader of a piece that begins after it."""
+        lead = self._lead(float(segment_start))
+        if lead is None:
+            return None
+        rate = self.rate
+        phase = self.phase(float(segment_start)) * rate
+        return (phase + round(lead * rate - phase)) / rate
+
+    def _clock(self, start: float, start_lead: Optional[float]):
+        """(anchor, e, first slot) of the clip of a segment starting at `start`, worked out once per start: the time
+        (file's own) where ffmpeg's clock starts, where the frames fall between two of its slots, and the slot of
+        frame-count 1."""
+        key = (start, start_lead)
+        if key not in self._clocks:
+            rate = self.rate
+            seeks = moviepy_seeks(start + self.offset, rate)
+            if seeks:
+                # ffmpeg -ss start: its clock starts at the start, the clip at the first frame at or after it
+                anchor = start
+                if start_lead is not None:
+                    phase = float(start_lead) * rate
+                else:
+                    phase = self.phase(start) * rate
+                    lead = self._lead(start)  # whole slots too, when the start is in a gap
+                    if lead is not None:
+                        phase += round(lead * rate - phase)
+            else:
+                # read from the upload's start (first_frame_at): the clock starts there
+                anchor = -self.offset
+                phase = self.phase(0.0) * rate if self.offset == 0 else 0.0
+            shift = round(phase)  # ffmpeg (VSCFR) does not repeat the first frame when it is half a slot or more late
+            first = shift if seeks else first_frame_at(start + self.offset, rate) + shift
+            self._clocks[key] = (anchor, phase - shift, first)
+        return self._clocks[key]
+
     def _lead(self, time_s: float) -> Optional[float]:
         """Time from `time_s` to the first frame at or after it (not modulo a frame), None if there is none."""
         self._on_screen(time_s - self.EPS_S)
         nxt = self._next if self._shown is None or self._shown[0] < time_s - self.EPS_S else self._shown
         return None if nxt is None else max(0.0, nxt[0] - time_s)
 
-    def frame_at(self, time_s: float, segment_start: Optional[float] = None):
+    def frame_at(self, time_s: float, segment_start: Optional[float] = None, start_lead: Optional[float] = None):
         """The frame on screen at `time_s` (s from the start of the file), or None after the last frame. With
-        `segment_start` (`time_s` from detection_time for a detection file of that segment): frame k of that file."""
+        `segment_start` (`time_s` from detection_time for a detection file of that segment): frame k of that file.
+        `start_lead`: segment_lead(segment_start) measured elsewhere, for a file (a piece) that does not hold the
+        segment start; otherwise it is measured here, once per start."""
         time_s = float(time_s)
         if segment_start is None:
             return self._on_screen(time_s)
         rate, start = self.rate, float(segment_start)
         k = int(round((time_s - start) * rate)) + 1
-        if moviepy_seeks(start + self.offset, rate):
-            # ffmpeg -ss start: its clock starts at the start, the clip at the first frame at or after it
-            anchor = start
-            phase = self.phase(start) * rate
-            lead = self._lead(start)  # whole slots too, when the start is in a gap
-            if lead is not None:
-                phase += round(lead * rate - phase)
-        else:
-            # read from the upload's start (first_frame_at): the clock starts there
-            anchor = -self.offset
-            phase = self.phase(0.0) * rate if self.offset == 0 else 0.0
-        shift = round(phase)  # ffmpeg (VSCFR) does not duplicate the first frame when it is half a slot or more late
-        e = phase - shift  # where the frames fall between two slots of the clock
-        slot = (k - 1) + shift if moviepy_seeks(start + self.offset, rate) else \
-            first_frame_at(start + self.offset, rate) + (k - 1) + shift
+        anchor, e, first = self._clock(start, start_lead)
+        slot = first + (k - 1)
         # the last frame whose own slot (its time on the clock, less e, rounded) is at most this one
         frame = self._on_screen(anchor + (slot + e + 0.5) / rate - 2 * self.EPS_S)
         if frame is None or self._shown is None:
