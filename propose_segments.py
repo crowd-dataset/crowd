@@ -2366,6 +2366,26 @@ def propose(sig, p=PARAMS):
         for a, b, x in pieces:
             if x is not None:
                 night[a:b] = x
+    # ... but night does not fall and lift again within minutes: dark of TUNNEL_MAX_S or less with daylight around it
+    # (the sky TUNNEL_DAY_SKY or brighter in most of the minute before and after) and the light jumping at an end by
+    # TUNNEL_JUMP or more (5 s against 5 s; dusk dims slowly) is a tunnel, however its lamps make CLIP read it and
+    # whatever edit the jump looks like (wv22FdbYvYs: Rio's Rebouças tunnel 4:01-5:49 read 0.62-0.98 night; user,
+    # 2026-12-09: "that happens often", 17 such reset in the channel). Of the approved videos it changes 41: tunnels
+    # in 37 of passeios_no_rio_com_uber, ist_highway's and driveradventures', and 61 s of a night clip put into a day
+    # drive (qzV_k4qduuQ); the jump keeps dusk night (c2DufmSRYo4, 1xUqRYt96xw, ZMZWuDQFB1g). Of the 17 resets it
+    # turns 12 to day: 2 were bright (CLIP's night in daylight), 3 jump less
+    sky = np.asarray(sig['sky'], float)
+    w = 5 * FPS
+
+    def jump_at(t0, t1):  # the light's biggest jump at an edge between frames t0 and t1, brighter side over darker
+        return max([max(np.median(sky[t - w:t]), np.median(sky[t:t + w])) / max(1.0, min(
+            np.median(sky[t - w:t]), np.median(sky[t:t + w]))) for t in range(max(w, t0), min(n - w, t1))] or [0])
+    for a, b in _runs(night):
+        if 0 < a and b < n and (b - a) / FPS <= TUNNEL_MAX_S and np.median(sky[a:b]) < p['night_sky'] \
+                and min(np.percentile(sky[max(0, a - 60 * FPS):a], 75),
+                        np.percentile(sky[b:b + 60 * FPS], 75)) >= TUNNEL_DAY_SKY \
+                and max(jump_at(a - 30 * FPS, a + 30 * FPS), jump_at(b - 30 * FPS, b + 30 * FPS)) >= TUNNEL_JUMP:
+            night[a:b] = False
 
     segments = []
     for a, b in _runs(keep):
@@ -2387,6 +2407,8 @@ def propose(sig, p=PARAMS):
 
 
 DUSK_EVERY_S = 10  # one colour frame this often for the dusk hint
+TUNNEL_MAX_S, TUNNEL_DAY_SKY, TUNNEL_JUMP = 300, 110, 2.8  # see propose: a tunnel's longest dark, the daylight
+# around it, the light's jump at an end
 
 
 def lamp_spots(sig):
@@ -6584,17 +6606,6 @@ def tag_country(meta):
     return found[0] if len(found) == 1 and _name_key(name) in keys else None
 
 
-@functools.lru_cache(maxsize=None)
-def _country_rx(name, alias=False, hashtag=False):
-    """title_countries' pattern of a country's name (or of an alias of it, or its hashtag), compiled once: built for
-    each country on every call, 37,000 compilations (too many for re's own cache) took a review page of 50 videos
-    30 s to open (passeios_no_rio_com_uber, 2026-12-09)."""
-    if hashtag:
-        return re.compile(rf"#{re.escape(name.replace(' ', ''))}\b", re.IGNORECASE)
-    ireland = '(?<!Northern )(?<!NORTHERN )' if name == 'Ireland' and not alias else ''
-    return re.compile(rf'{ireland}\b(?:{re.escape(name)}|{re.escape(name.upper())})\b')
-
-
 def title_countries(title):
     """The countries of the mapping a title names, not inside a US state's name: "New Jersey" is not Jersey,
     "Atlanta, Georgia" not the country."""
@@ -6611,20 +6622,22 @@ def title_countries(title):
     # ... also in capitals ("DRIVING in MOSCOW: South-Eastern Okrug, RUSSIA", t0H4dB4tsVA; user, 2026-10-17), not in
     # lower case: a turkey, china, a jordan
     # (not Ireland in "Northern Ireland": an alias of the United Kingdom)
-    found = [c for c in COUNTRIES if _country_rx(c).search(title)]
+    found = [c for c in COUNTRIES if re.search(rf"{'(?<!Northern )(?<!NORTHERN )' if c == 'Ireland' else ''}"
+                                               rf'\b(?:{re.escape(c)}|{re.escape(c.upper())})\b', title)]
     # ... and by the everyday name where the mapping writes another (Io1qs4lQmS4: "GIRESUN, Turkey" is in Türkiye;
     # user, 2026-10-17); not in a place's or a thing's name ("Turkey Run", "Turkey Creek" are US places), but before
     # any other word ("Turkey Drive: Serik to Antalya" looked for Serik near Tehran and found Sevan, Armenia:
     # UuMi2CWMUtI; user, 2026-10-29)
     found += [c for alias, c in COUNTRY_ALIASES.items() if c not in found
               and any(not ALIAS_NAMED_BEFORE.search(title[:m.start()]) and not ALIAS_NAMED_AFTER.match(title[m.end():])
-                      for m in _country_rx(alias, alias=True).finditer(title))]
+                      for m in re.finditer(rf"\b(?:{re.escape(alias)}|{re.escape(alias.upper())})\b", title))]
     # a flag emoji names its country (OoOwyF8-T24: "Warsaw's Most Beautiful Bike Route 4K 🇵🇱" is no Warsaw, NY)
     flags = [chr(ord(a) - 0x1F1E6 + 65) + chr(ord(b) - 0x1F1E6 + 65)
              for a, b in re.findall('([\U0001F1E6-\U0001F1FF])([\U0001F1E6-\U0001F1FF])', title)]
     found += [c for c in COUNTRIES if c not in found and _iso2(c) in flags]
     # ... or a hashtag does: "Derry Raod Mississauga #canada #automobile #ontario" (zyu3kdvagkQ; user, 2026-10-29)
-    found += [c for c in COUNTRIES if c not in found and _country_rx(c, hashtag=True).search(title)]
+    found += [c for c in COUNTRIES if c not in found
+              and re.search(rf"#{re.escape(c.replace(' ', ''))}\b", title, re.IGNORECASE)]
     # ... else a region of a country of the mapping after a comma names it (see title_region)
     if not found and not pr and (c := title_region(title)):
         found = [c]
@@ -6661,13 +6674,10 @@ def _regions(_mtime_ns):
                     name = re.sub(r'\s*\[.*', '', _fold(sub.name)).strip()
                     countries.setdefault(_name_key(name), {})[c] = name
     names = {}
-    # (made once: rebuilt for every region it took 40 s, and the cache goes with each change of the mapping, so a
-    # review page with an Apply running in any batch took 3 minutes to open; passeios_no_rio_com_uber, 2026-12-09)
-    country_keys = {_name_key(x) for x in mapped}
     for key, cs in countries.items():
         (c, name), = cs.items() if len(cs) == 1 else ((None, None),)
         if c and len(key) > 2 and not REGION_COMPASS.fullmatch(name) \
-                and key not in country_keys \
+                and key not in {_name_key(x) for x in mapped} \
                 and all(lc == c for lc, _, _ in where.get(key, ())):
             names[key] = (name, c)
     alts = '|'.join(re.escape(n) for n, _ in sorted(names.values(), key=lambda x: -len(x[0])))
