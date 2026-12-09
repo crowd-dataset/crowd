@@ -15172,6 +15172,24 @@ def likely_videos(plan):
         if x and not x.startswith(('stationary', 'vehicle from', 'intro', 'outro', 'locality')))}
 
 
+@lru_cache(maxsize=None)
+def new_locality_at(locality, state, country):
+    """(lat, lon) of a locality not in the mapping yet, found as the add-video form (and so Apply) will find it; its
+    lookups raise anything from network errors to missing fields."""
+    country = common.correct_country(country)
+    data = add_video.get_locality_data(locality, common.get_iso2_country_code(country), state)
+    return add_video.get_coordinates(locality, state, country, data)
+
+
+def _found_at(locality, state, country):
+    """new_locality_at, None when not found."""
+    try:
+        lat, lon = new_locality_at(locality, state or None, country)
+        return (float(lat), float(lon)) if lat is not None and lon is not None else None
+    except Exception:  # noqa: BLE001  (see new_locality_at)
+        return None
+
+
 def localities_route(p, plan_dir, mapping):
     """{'path', 'stops'} for the review page's map of a video with several localities and no car route (split by
     its chapters or a GPS overlay; user, 2026-10-11): the GPS track if the picture has one, else straight lines
@@ -15209,6 +15227,11 @@ def localities_route(p, plan_dir, mapping):
                 lat, lon = float(row['lat']), float(row['lon'])
             elif e.get('at'):
                 lat, lon = e['at'][0], e['at'][1]
+            # ... else where Apply will put it, as the locality's own map shows it: Klimovsk and Luchinskoe were on
+            # their maps but neither on the drive's, as OpenStreetMap's own match missed both (h14OKwFkhGE; user,
+            # 2026-12-09: "map with drive did not show up when I added new locality")
+            elif (at := _found_at(*e['locality'])):
+                lat, lon = at
             elif (code := _iso2(e['locality'][2])) and (h := _osm_place(
                     ', '.join(x for x in e['locality'][:2] if x), (code,))):
                 lat, lon = h[4], h[5]
@@ -15680,12 +15703,6 @@ def review(plan_path, port=None):
         return jsonify([{'label': label(*h[1:4]) + (' (new: created on Apply)' if h[4] else ''),
                          'value': list(h[1:4])} for h in hits[:30]])
 
-    @lru_cache(maxsize=None)
-    def coordinates(locality, state, country):
-        country = common.correct_country(country)
-        data = add_video.get_locality_data(locality, common.get_iso2_country_code(country), state)
-        return add_video.get_coordinates(locality, state, country, data)
-
     @app.route('/state_guess')
     def state_guess():
         """A state for a locality typed without one, in a country the mapping writes them for: a best guess to check,
@@ -15727,7 +15744,7 @@ def review(plan_path, port=None):
         stops = ((p or {}).get('route') or {}).get('stops', [])
         near = next(((la, lo) for la, lo, name in stops if name == locality), None)
         try:
-            lat, lon = coordinates(locality, request.args.get('state') or None, country)
+            lat, lon = new_locality_at(locality, request.args.get('state') or None, country)
         except Exception as e:  # the lookups raise anything from network errors to missing fields
             if not near:
                 return jsonify(error=f'could not find {locality} ({e})'), 404
