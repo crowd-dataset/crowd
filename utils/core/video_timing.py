@@ -3,18 +3,31 @@
 A detection file ``{video}_{start}_{fps}.csv`` was made by YOLO on a clip that the CROWD pipeline (pedestrians-in-youtube,
 ``helper_script.trim_video``) cut with MoviePy 1.0.3. MoviePy does not resample: its ffmpeg pipe passes the upload's
 frames on, one per 1/r (r = the stream's nominal rate, ``r_frame_rate``, e.g. 30000/1001 or 29807/1000; a gap in a
-variable-rate upload is filled by repeating a frame), starting with the first frame at or after the segment start. So
-frame k of the file is the frame at or just after
+variable-rate upload is filled as ffmpeg's constant-rate conversion fills it), starting with the first frame at or after
+the segment start. So frame k of the file is (about) the frame at
 
     segment_start + (k - 1) / r
 
-(checked against MoviePy's own frames on CROWD uploads, 2026-12-08). Not OpenCV's ``CAP_PROP_FPS`` (an average for a
-variable-rate upload: 29.9 for r = 30), not MoviePy's printed rate (rounded: 29.81 for 29807/1000, which drifts a frame
-every ~5 min), not the integer in the file name; and not seeking by frame number (``CAP_PROP_POS_FRAMES`` lands on a
-nearby frame). ``clip_fps`` gives r, ``detection_time``/``detection_frame`` convert, and ``FrameReader.frame_at(t, segment_start)``
-reads that frame from the frames' own timestamps.
+Two exceptions, each at most one frame (found by crowd-jaywalking, 2026-12-09; modelled from MoviePy 1.0.3's reader and
+ffmpeg 7.1's fftools/ffmpeg_filter.c video_sync_process and checked against MoviePy's own clips of synthetic uploads):
 
-The same file is in pedestrians-in-youtube, crowd-city, crowd-jaywalking and crowd-cycling; keep the copies equal.
+1. MoviePy seeks only when the first frame is more than 100 frames into the upload (get_frame: pos > self.pos + 100).
+   A segment whose start x r is at most 100 (1 to 3 s at 30000/1001) is read from the upload's start instead and
+   begins at frame int(start x r), the frame at or BEFORE the start (``first_frame_at``).
+2. Where frames are missing (variable rate), ffmpeg repeats the frame before the gap only in the first
+   round(gap + e - 0.6) slots of the gap (none for a one-frame gap), and shows the frame after the gap in the rest;
+   e is where the frames fall between two slots of the clip's own clock (``FrameReader`` does this). This matches
+   MoviePy on short gaps; on a long gap (12 frames, crowd-city's test) MoviePy kept the frame before in every slot,
+   so the last slot of a gap can be one frame off. Not pursued further (Shadab, 2026-12-09: one frame at a gap's
+   edge does not matter for the analyses).
+
+Not OpenCV's ``CAP_PROP_FPS`` (an average for a variable-rate upload: 29.9 for r = 30), not MoviePy's printed rate
+(rounded: 29.81 for 29807/1000, which drifts a frame every ~5 min), not the integer in the file name; and not seeking by
+frame number (``CAP_PROP_POS_FRAMES`` lands on a nearby frame). ``clip_fps`` gives r, ``detection_time``/
+``detection_frame`` convert, ``first_frame_at`` gives the upload frame a clip starts with, and
+``FrameReader.frame_at(t, segment_start)`` reads frame k of a file from the frames' own timestamps.
+
+This file lives in pedestrians-in-youtube (crowd-dataset/crowd) only; other projects import it from a checkout of it.
 """
 from __future__ import annotations
 
@@ -96,11 +109,25 @@ def detection_time(segment_start: float, frame_count: float, fps: float) -> floa
     return float(segment_start) + (float(frame_count) - 1.0) / float(fps)
 
 
+# MoviePy 1.0.3 seeks (restarts ffmpeg at the time) only when the frame asked for is more than this many frames after
+# the one its reader is at; a new VideoFileClip's reader is at frame 0
+MOVIEPY_SEEK_FRAMES = 100
+
+
+def moviepy_seeks(time_s: float, fps: float) -> bool:
+    """True if a MoviePy 1.0.3 clip of the upload starting at `time_s` is read through a seek (ffmpeg -ss), False if
+    its reader starts at the upload's start and skips forward (int(start x r) at most 100)."""
+    return int(float(fps) * float(time_s) + 0.00001) > MOVIEPY_SEEK_FRAMES
+
+
 def first_frame_at(time_s: float, fps: float) -> int:
-    """Index (0-based) of the upload's first frame at or after `time_s`, frames being at i / fps: the frame a MoviePy
-    clip of the upload starting at `time_s` starts with (checked on CROWD uploads, 2026-12-08). Frame k of the detection
-    file of a segment starting at s is frame k of the file of a longer segment starting at o, plus
-    first_frame_at(s) - first_frame_at(o)."""
+    """Index (0-based) of the frame a MoviePy 1.0.3 clip of the upload starting at `time_s` starts with, the upload's
+    frames being at i / fps: the first frame at or after `time_s` (checked on CROWD uploads, 2026-12-08), except when
+    MoviePy does not seek (`moviepy_seeks` False, start x fps at most 100): then int(start x fps), the frame at or
+    before it (2026-12-09). Frame k of the detection file of a segment starting at s is frame k of the file of a longer
+    segment starting at o, plus first_frame_at(s) - first_frame_at(o)."""
+    if not moviepy_seeks(time_s, fps):
+        return int(float(fps) * float(time_s) + 0.00001)
     return int(math.ceil(float(time_s) * float(fps) - 1e-3))
 
 
@@ -115,20 +142,26 @@ class FrameReader:
     increasing order are read without seeking again.
 
     ``frame_at(t)`` is the frame on screen at t (the last one whose timestamp is not after it). For frame k of a
-    detection file pass the segment start too, ``frame_at(detection_time(start, k, r), segment_start=start)``: MoviePy's
-    clip starts at the first frame at or after the segment start, which can be up to a frame after it, and the frames
-    of the file follow that one every 1/r; without segment_start the frame can be one too early.
+    detection file pass the segment start too, ``frame_at(detection_time(start, k, r), segment_start=start)``: the frame
+    MoviePy's clip had in that place (the module docstring: where the clip starts, and how a gap of a variable-rate
+    upload is filled); without segment_start the frame can be one off.
 
-        reader = FrameReader(path)
-        frame = reader.frame_at(detection_time(start, k, clip_fps(path)), segment_start=start)  # BGR, None past the end
+        reader = FrameReader(path)  # or FrameReader(path, rate=r) when r is known (clip_fps cannot read every path)
+        frame = reader.frame_at(detection_time(start, k, reader.rate), segment_start=start)  # BGR, None past the end
         reader.close()
+
+    `offset`: for a file that holds a piece of the upload, the piece's first timestamp in the upload (times passed in
+    and returned stay the file's own); it tells whether MoviePy seeked for a segment (see ``first_frame_at``).
+
+    A split part (a file cut from a longer segment's file) holds the frames the longer segment's clip had; at a gap
+    those can differ by one frame from what a clip of the part itself would show.
     """
 
     PREROLL_S = 2.0
     MAX_GAP_S = 10.0  # decode forward rather than seek when the next time is at most this far ahead
     EPS_S = 1e-4  # timestamps this close count as equal (rounding of time bases)
 
-    def __init__(self, path: str | Path):
+    def __init__(self, path: str | Path, rate: Optional[float] = None, offset: float = 0.0):
         import cv2
         self._cv2 = cv2
         self.path = str(path)
@@ -138,7 +171,8 @@ class FrameReader:
         self._shown = None  # (timestamp, frame) of the last frame returned or passed
         self._next = None  # (timestamp, frame) decoded but after the last time asked for
         self._phase: dict[float, float] = {}  # segment start -> first frame time at or after it, minus the start
-        self._rate: Optional[float] = None
+        self._rate: Optional[float] = float(rate) if rate else None
+        self.offset = float(offset)
         self.last_time: Optional[float] = None  # timestamp (s) of the frame frame_at returned last
 
     @property
@@ -195,15 +229,50 @@ class FrameReader:
             self._phase[segment_start] = (nxt[0] - segment_start) % (1.0 / self.rate) if nxt else 0.0
         return self._phase[segment_start]
 
+    def _lead(self, time_s: float) -> Optional[float]:
+        """Time from `time_s` to the first frame at or after it (not modulo a frame), None if there is none."""
+        self._on_screen(time_s - self.EPS_S)
+        nxt = self._next if self._shown is None or self._shown[0] < time_s - self.EPS_S else self._shown
+        return None if nxt is None else max(0.0, nxt[0] - time_s)
+
     def frame_at(self, time_s: float, segment_start: Optional[float] = None):
         """The frame on screen at `time_s` (s from the start of the file), or None after the last frame. With
         `segment_start` (`time_s` from detection_time for a detection file of that segment): frame k of that file."""
         time_s = float(time_s)
-        if segment_start is not None:
-            # the file's frames are those at start + phase + (k-1)/r; a frame missing there (variable rate) was filled
-            # with the one before it
-            time_s += self.phase(segment_start) + 0.5 / self.rate
-        return self._on_screen(time_s)
+        if segment_start is None:
+            return self._on_screen(time_s)
+        rate, start = self.rate, float(segment_start)
+        k = int(round((time_s - start) * rate)) + 1
+        if moviepy_seeks(start + self.offset, rate):
+            # ffmpeg -ss start: its clock starts at the start, the clip at the first frame at or after it
+            anchor = start
+            phase = self.phase(start) * rate
+            lead = self._lead(start)  # whole slots too, when the start is in a gap
+            if lead is not None:
+                phase += round(lead * rate - phase)
+        else:
+            # read from the upload's start (first_frame_at): the clock starts there
+            anchor = -self.offset
+            phase = self.phase(0.0) * rate if self.offset == 0 else 0.0
+        shift = round(phase)  # ffmpeg (VSCFR) does not duplicate the first frame when it is half a slot or more late
+        e = phase - shift  # where the frames fall between two slots of the clock
+        slot = (k - 1) + shift if moviepy_seeks(start + self.offset, rate) else \
+            first_frame_at(start + self.offset, rate) + (k - 1) + shift
+        # the last frame whose own slot (its time on the clock, less e, rounded) is at most this one
+        frame = self._on_screen(anchor + (slot + e + 0.5) / rate - 2 * self.EPS_S)
+        if frame is None or self._shown is None:
+            return frame
+        own = round((self._shown[0] - anchor) * rate - e)
+        if own >= slot or self._next is None:
+            return frame
+        # a gap: ffmpeg repeats the frame before it in the first round(drift - 0.6) slots (if drift > 1.1), then
+        # shows the frame after it (fftools/ffmpeg_filter.c video_sync_process, VSYNC_CFR)
+        drift = (self._next[0] - anchor) * rate - (own + 1)
+        repeats = round(drift - 0.6) if drift > 1.1 else 0
+        if slot - own - 1 < repeats:
+            return frame
+        self.last_time = self._next[0]
+        return self._next[1]
 
     def close(self) -> None:
         self.cap.release()

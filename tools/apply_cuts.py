@@ -242,7 +242,8 @@ def get_frame_bounds_for_processed_csv(segment_start, segment_end, original_star
         segment_end=segment_end,
     )
 
-    # a clip starts at the upload's first frame at or after its start (video_timing.first_frame_at)
+    # the upload frame a MoviePy clip starts with: the first at or after its start, or (no seek, start x r at most
+    # 100) the one at or before it (video_timing.first_frame_at)
     origin = video_timing.first_frame_at(int(original_start), fps)
     start_offset_frames = video_timing.first_frame_at(int(segment_start), fps) - origin
     end_offset_frames = video_timing.first_frame_at(processed_end, fps) - origin
