@@ -6584,6 +6584,17 @@ def tag_country(meta):
     return found[0] if len(found) == 1 and _name_key(name) in keys else None
 
 
+@functools.lru_cache(maxsize=None)
+def _country_rx(name, alias=False, hashtag=False):
+    """title_countries' pattern of a country's name (or of an alias of it, or its hashtag), compiled once: built for
+    each country on every call, 37,000 compilations (too many for re's own cache) took a review page of 50 videos
+    30 s to open (passeios_no_rio_com_uber, 2026-12-09)."""
+    if hashtag:
+        return re.compile(rf"#{re.escape(name.replace(' ', ''))}\b", re.IGNORECASE)
+    ireland = '(?<!Northern )(?<!NORTHERN )' if name == 'Ireland' and not alias else ''
+    return re.compile(rf'{ireland}\b(?:{re.escape(name)}|{re.escape(name.upper())})\b')
+
+
 def title_countries(title):
     """The countries of the mapping a title names, not inside a US state's name: "New Jersey" is not Jersey,
     "Atlanta, Georgia" not the country."""
@@ -6600,22 +6611,20 @@ def title_countries(title):
     # ... also in capitals ("DRIVING in MOSCOW: South-Eastern Okrug, RUSSIA", t0H4dB4tsVA; user, 2026-10-17), not in
     # lower case: a turkey, china, a jordan
     # (not Ireland in "Northern Ireland": an alias of the United Kingdom)
-    found = [c for c in COUNTRIES if re.search(rf"{'(?<!Northern )(?<!NORTHERN )' if c == 'Ireland' else ''}"
-                                               rf'\b(?:{re.escape(c)}|{re.escape(c.upper())})\b', title)]
+    found = [c for c in COUNTRIES if _country_rx(c).search(title)]
     # ... and by the everyday name where the mapping writes another (Io1qs4lQmS4: "GIRESUN, Turkey" is in Türkiye;
     # user, 2026-10-17); not in a place's or a thing's name ("Turkey Run", "Turkey Creek" are US places), but before
     # any other word ("Turkey Drive: Serik to Antalya" looked for Serik near Tehran and found Sevan, Armenia:
     # UuMi2CWMUtI; user, 2026-10-29)
     found += [c for alias, c in COUNTRY_ALIASES.items() if c not in found
               and any(not ALIAS_NAMED_BEFORE.search(title[:m.start()]) and not ALIAS_NAMED_AFTER.match(title[m.end():])
-                      for m in re.finditer(rf"\b(?:{re.escape(alias)}|{re.escape(alias.upper())})\b", title))]
+                      for m in _country_rx(alias, alias=True).finditer(title))]
     # a flag emoji names its country (OoOwyF8-T24: "Warsaw's Most Beautiful Bike Route 4K 🇵🇱" is no Warsaw, NY)
     flags = [chr(ord(a) - 0x1F1E6 + 65) + chr(ord(b) - 0x1F1E6 + 65)
              for a, b in re.findall('([\U0001F1E6-\U0001F1FF])([\U0001F1E6-\U0001F1FF])', title)]
     found += [c for c in COUNTRIES if c not in found and _iso2(c) in flags]
     # ... or a hashtag does: "Derry Raod Mississauga #canada #automobile #ontario" (zyu3kdvagkQ; user, 2026-10-29)
-    found += [c for c in COUNTRIES if c not in found
-              and re.search(rf"#{re.escape(c.replace(' ', ''))}\b", title, re.IGNORECASE)]
+    found += [c for c in COUNTRIES if c not in found and _country_rx(c, hashtag=True).search(title)]
     # ... else a region of a country of the mapping after a comma names it (see title_region)
     if not found and not pr and (c := title_region(title)):
         found = [c]
@@ -6652,10 +6661,13 @@ def _regions(_mtime_ns):
                     name = re.sub(r'\s*\[.*', '', _fold(sub.name)).strip()
                     countries.setdefault(_name_key(name), {})[c] = name
     names = {}
+    # (made once: rebuilt for every region it took 40 s, and the cache goes with each change of the mapping, so a
+    # review page with an Apply running in any batch took 3 minutes to open; passeios_no_rio_com_uber, 2026-12-09)
+    country_keys = {_name_key(x) for x in mapped}
     for key, cs in countries.items():
         (c, name), = cs.items() if len(cs) == 1 else ((None, None),)
         if c and len(key) > 2 and not REGION_COMPASS.fullmatch(name) \
-                and key not in {_name_key(x) for x in mapped} \
+                and key not in country_keys \
                 and all(lc == c for lc, _, _ in where.get(key, ())):
             names[key] = (name, c)
     alts = '|'.join(re.escape(n) for n, _ in sorted(names.values(), key=lambda x: -len(x[0])))
