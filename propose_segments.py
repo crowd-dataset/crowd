@@ -12202,6 +12202,21 @@ def plan_lock(plan_path):
             fcntl.flock(f, fcntl.LOCK_UN)
 
 
+def reanalysing(plan_dir):
+    """(videos of the batch in plan_dir being analysed again outside the workers, what to say of them) from
+    reanalysing.json beside the batches ({batch: {'videos', 'why', 'where'}}; review_hub.REANALYSING): a run that
+    proposes videos again lists them there when it starts, and its merge script takes them out."""
+    try:
+        with open(os.path.join(os.path.dirname(plan_dir), 'reanalysing.json')) as f:
+            x = json.load(f).get(os.path.basename(plan_dir)) or {}
+    except (OSError, ValueError, AttributeError):
+        return set(), ''
+    why = f" ({x['why']})" if x.get('why') else ''
+    where = f" on {x['where']}" if x.get('where') else ''
+    say = f'being analysed again{why}{where}: wait for its new proposal, a decision now keeps the old one'
+    return set(x.get('videos') or []), say
+
+
 def apply_lock_path(plan_path):
     """The file a review page holds locked through each Apply (review_hub.not_applying): an Apply writes a segment to
     the mapping and then marks it applied in the plan, holding neither lock in between, and the hub stopped a page
@@ -13908,6 +13923,8 @@ input.at { width: 56px; font-size: 13px; padding: 2px 4px; }
 @media (max-width: 900px) { .video { grid-template-columns: 1fr; } .desc { border-left: 0; padding-left: 0; } }
 .video h3 { margin: 0 0 4px; font-size: 16px; }
 .note { color: #8a5300; font-size: 13px; margin: 2px 0 8px; }
+.again { background: #fff3cd; color: #6b4e00; border-left: 4px solid #e0a800; padding: 4px 8px; margin: 4px 0;
+         font-size: 13px; font-weight: 600; }
 #local-note { color: #b00; font-size: 13px; }
 .note .warn { color: #c62828; font-weight: 600; }
 .sheet { width: 640px; max-width: 100%; display: block; margin: 8px 0; }
@@ -14032,6 +14049,9 @@ background:#fff;color:#222;font-size:13px;cursor:pointer}
     {% if locating %}<div class="clock" title="its run looks up the places of all its videos at its end">
       {{ locating }} more video{{ 's' if locating > 1 }} of this batch will show once the run has looked up
       {{ 'their localities' if locating > 1 else 'its locality' }}</div>{% endif %}
+    {% if again %}<div class="clock">{{ again | length }} video{{ 's' if again | length > 1 }} of this batch
+      {{ 'are' if again | length > 1 else 'is' }} being analysed again: after the ones to review now, marked
+      ⏳</div>{% endif %}
     <div id="status"></div>
     {% if likely %}<div class="keys">Likely approvals (✓ likely: no warning in the note, and this batch is 90%+
       approved so far; 97% of such segments were approved): <button class="small" onclick="approveLikely()">Approve
@@ -14058,6 +14078,7 @@ background:#fff;color:#222;font-size:13px;cursor:pointer}
       <option value="{{ code }}" {{ 'selected' if code == p.vehicle_type }}>{{ code }} ({{ name }})</option>
     {% endfor %}
     </select></label>
+  {% if p.video in again %}<div class="again">⏳ {{ again_why }}</div>{% endif %}
   {% if p.note %}<div class="note">{{ note_html(p.note) }}</div>{% endif %}
   {% if p.analysed is false %}
   <img class="thumb" src="https://i.ytimg.com/vi/{{ p.video }}/hqdefault.jpg" loading="lazy"
@@ -15437,6 +15458,10 @@ def review(plan_path, port=None):
         # 2026-12-03: "city in title")
         locating = unlocated(plan) if batch_processing(plan_dir) else set()
         waiting = [v for v in waiting if v not in locating]
+        # the videos that can be reviewed now first, those being analysed again last, marked (user, 2026-12-09:
+        # passeios_no_rio_com_uber's 192 being proposed again on lin5080 came among the ones to review)
+        again, again_why = reanalysing(plan_dir)
+        waiting.sort(key=lambda v: v in again)
         open_videos = set(waiting[:REVIEW_PAGE])
         # approved but held back for want of a locality: shown until it is set, or Apply can never add them
         open_videos |= {p['video'] for p in plan for e in p.get('entries', []) if not e.get('locality')
@@ -15477,8 +15502,9 @@ def review(plan_path, port=None):
                          for p in plan if p['video'] in open_videos}
         local_ready = sorted(f[:-4] for f in os.listdir(local_dir) if f.endswith('.mp4')
                              and not f.endswith(('.dl.mp4', LOCAL_KEPT))) if os.path.isdir(local_dir) else []
-        return render_template_string(REVIEW_HTML, plan=plan, open_videos=open_videos, approved_hidden=approved_hidden,
-                                      locating=len(locating),
+        return render_template_string(REVIEW_HTML, plan=sorted(plan, key=lambda p: p['video'] in again),
+                                      open_videos=open_videos, approved_hidden=approved_hidden,
+                                      locating=len(locating), again=again & set(waiting), again_why=again_why,
                                       local_ready=local_ready,
                                       channel=channel_link(plan),
                                       channel_places=channel_places(
