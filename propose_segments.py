@@ -1444,6 +1444,33 @@ def inset_rectangle(frames):
     return None
 
 
+# two pictures shown together, split down the middle (two dash cams compared: xFniGkUUsHk, "DOD F500 LHD VS новатэк
+# 96650 G1W"; user, 2026-12-09: "video with 2 camera split") or across it (nggxUWeSdgk): the seam steps in SPLIT_ROWS
+# of a frame's rows (or columns) in SPLIT_FRAMES of a contact sheet's 12 frames. Of 20,605 reviewed videos this
+# leaves out 12 rejected ones and 3 approved, RoadtripMaracaibo's "DOS CÁMARAS - UN RECORRIDO" (one above the other;
+# user, 2026-12-09: leave those out too); at 6 frames an approved Sharjah drive too, its towers' edges down the middle
+# (PKM6ZKvkWfg)
+SPLIT_ROWS, SPLIT_FRAMES = 0.4, 7
+
+
+def split_picture(frames):
+    """('side by side' or 'one above the other', how many frames) when SPLIT_FRAMES of a contact sheet's frames
+    show two pictures split in the middle, else None: within 5 px of it, a column (row) where the brightness steps
+    over three times as much as it does around it, along SPLIT_ROWS of the frame's height (width), below (beside)
+    the sheet's time stamp."""
+    sides = tops = 0
+    for f in frames:
+        g = cv2.resize(f, (320, 180), interpolation=cv2.INTER_AREA).astype(np.float32)
+        dx = np.abs(np.diff(g[30:], axis=1))
+        ref = np.median(dx[:, 140:180], axis=1) + 2
+        sides += max(float(np.mean(dx[:, x] > 3 * ref)) for x in range(155, 165)) >= SPLIT_ROWS
+        dy = np.abs(np.diff(g[:, 60:], axis=0))
+        ref = np.median(dy[80:100], axis=0) + 2
+        tops += max(float(np.mean(dy[y] > 3 * ref)) for y in range(85, 95)) >= SPLIT_ROWS
+    best = max((sides, 'side by side'), (tops, 'one above the other'))
+    return (best[1], best[0]) if best[0] >= SPLIT_FRAMES else None
+
+
 # a batch whose videos mostly show the driver in a corner shows it in its others too, faint where the inset's
 # content matches the scenery next to it (hGZmmnwo75o: the light car window beside a light sky; user, 2026-10-31):
 # where PIP_BATCH_N of a batch's videos left out as picture-in-picture share an inset, its undecided videos with
@@ -5651,6 +5678,9 @@ def video_reason(vid, out_dir, sig_path, meta, plan):
     frames = sheet_frames(sheet)
     if inset_rectangle(frames):
         reason = 'another camera is shown in a corner of the picture (picture-in-picture)'
+    elif (split := split_picture(frames)):
+        reason = (f'two cameras shown together, {split[0]} ({split[1]} of {len(frames)} sampled frames split in the '
+                  'middle)')
     elif (n_driver := driver_frames(frames)) >= DRIVER_SHEET_FRAMES:
         reason = f'the camera faces the driver (a big face in {n_driver} of {len(frames)} sampled frames)'
     elif not (driving := gps_drive(sig)) and (n_walk := walking_frames(
@@ -12172,6 +12202,21 @@ def plan_lock(plan_path):
             fcntl.flock(f, fcntl.LOCK_UN)
 
 
+def reanalysing(plan_dir):
+    """(videos of the batch in plan_dir being analysed again outside the workers, what to say of them) from
+    reanalysing.json beside the batches ({batch: {'videos', 'why', 'where'}}; review_hub.REANALYSING): a run that
+    proposes videos again lists them there when it starts, and its merge script takes them out."""
+    try:
+        with open(os.path.join(os.path.dirname(plan_dir), 'reanalysing.json')) as f:
+            x = json.load(f).get(os.path.basename(plan_dir)) or {}
+    except (OSError, ValueError, AttributeError):
+        return set(), ''
+    why = f" ({x['why']})" if x.get('why') else ''
+    where = f" on {x['where']}" if x.get('where') else ''
+    say = f'being analysed again{why}{where}: wait for its new proposal, a decision now keeps the old one'
+    return set(x.get('videos') or []), say
+
+
 def apply_lock_path(plan_path):
     """The file a review page holds locked through each Apply (review_hub.not_applying): an Apply writes a segment to
     the mapping and then marks it applied in the plan, holding neither lock in between, and the hub stopped a page
@@ -13878,6 +13923,8 @@ input.at { width: 56px; font-size: 13px; padding: 2px 4px; }
 @media (max-width: 900px) { .video { grid-template-columns: 1fr; } .desc { border-left: 0; padding-left: 0; } }
 .video h3 { margin: 0 0 4px; font-size: 16px; }
 .note { color: #8a5300; font-size: 13px; margin: 2px 0 8px; }
+.again { background: #fff3cd; color: #6b4e00; border-left: 4px solid #e0a800; padding: 4px 8px; margin: 4px 0;
+         font-size: 13px; font-weight: 600; }
 #local-note { color: #b00; font-size: 13px; }
 .note .warn { color: #c62828; font-weight: 600; }
 .sheet { width: 640px; max-width: 100%; display: block; margin: 8px 0; }
@@ -14002,6 +14049,9 @@ background:#fff;color:#222;font-size:13px;cursor:pointer}
     {% if locating %}<div class="clock" title="its run looks up the places of all its videos at its end">
       {{ locating }} more video{{ 's' if locating > 1 }} of this batch will show once the run has looked up
       {{ 'their localities' if locating > 1 else 'its locality' }}</div>{% endif %}
+    {% if again %}<div class="clock">{{ again | length }} video{{ 's' if again | length > 1 }} of this batch
+      {{ 'are' if again | length > 1 else 'is' }} being analysed again: after the ones to review now, marked
+      ⏳</div>{% endif %}
     <div id="status"></div>
     {% if likely %}<div class="keys">Likely approvals (✓ likely: no warning in the note, and this batch is 90%+
       approved so far; 97% of such segments were approved): <button class="small" onclick="approveLikely()">Approve
@@ -14028,6 +14078,7 @@ background:#fff;color:#222;font-size:13px;cursor:pointer}
       <option value="{{ code }}" {{ 'selected' if code == p.vehicle_type }}>{{ code }} ({{ name }})</option>
     {% endfor %}
     </select></label>
+  {% if p.video in again %}<div class="again">⏳ {{ again_why }}</div>{% endif %}
   {% if p.note %}<div class="note">{{ note_html(p.note) }}</div>{% endif %}
   {% if p.analysed is false %}
   <img class="thumb" src="https://i.ytimg.com/vi/{{ p.video }}/hqdefault.jpg" loading="lazy"
@@ -15407,6 +15458,10 @@ def review(plan_path, port=None):
         # 2026-12-03: "city in title")
         locating = unlocated(plan) if batch_processing(plan_dir) else set()
         waiting = [v for v in waiting if v not in locating]
+        # the videos that can be reviewed now first, those being analysed again last, marked (user, 2026-12-09:
+        # passeios_no_rio_com_uber's 192 being proposed again on lin5080 came among the ones to review)
+        again, again_why = reanalysing(plan_dir)
+        waiting.sort(key=lambda v: v in again)
         open_videos = set(waiting[:REVIEW_PAGE])
         # approved but held back for want of a locality: shown until it is set, or Apply can never add them
         open_videos |= {p['video'] for p in plan for e in p.get('entries', []) if not e.get('locality')
@@ -15447,8 +15502,9 @@ def review(plan_path, port=None):
                          for p in plan if p['video'] in open_videos}
         local_ready = sorted(f[:-4] for f in os.listdir(local_dir) if f.endswith('.mp4')
                              and not f.endswith(('.dl.mp4', LOCAL_KEPT))) if os.path.isdir(local_dir) else []
-        return render_template_string(REVIEW_HTML, plan=plan, open_videos=open_videos, approved_hidden=approved_hidden,
-                                      locating=len(locating),
+        return render_template_string(REVIEW_HTML, plan=sorted(plan, key=lambda p: p['video'] in again),
+                                      open_videos=open_videos, approved_hidden=approved_hidden,
+                                      locating=len(locating), again=again & set(waiting), again_why=again_why,
                                       local_ready=local_ready,
                                       channel=channel_link(plan),
                                       channel_places=channel_places(
