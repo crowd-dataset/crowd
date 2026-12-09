@@ -1088,7 +1088,15 @@ def aerial_shots(sig, cut):
 # edge of a cut a reviewer made at jk996WVUZ3M 74:20). Not the video's first or last shot: XgpRECgq4AE opens at an
 # airport kerb that CLIP reads as aerial under the terminal's roof
 INSERT_MAX_S = 30
-INSERT_CUT = re.compile(r'a map or aerial view (\d+)-(\d+)s')
+INSERT_CUT = re.compile(r'(?:a map or aerial view|a still picture) (\d+)-(\d+)s')
+# ... and a picture held still between two changes of picture: a map, photo, title or end card (fHodQxDNh4c:
+# InJamaica's map of Jamaica at 0:16-0:23 and of its route at 0:26-0:31, the changes too weak to count as cuts,
+# correlation 0.4; user, 2026-12-09: "part of map on the video was still offered"): STILL_MIN_S or more of frames
+# that match the one before to STILL_NCC with no flow, a change under STILL_EDGE_NCC at both ends. In the signals of
+# 16k approved videos 640 such shots, 549 cut by the reviewers; the other 91 overlap 345 s of approved footage, 225 s
+# of it InJamaica's maps, the rest end screens, title cards, photos of signs and about 40 s of a street held still
+# (user, 2026-12-09: cut those too)
+STILL_NCC, STILL_FLOW, STILL_EDGE_NCC, STILL_MIN_S = 0.999, 0.05, 0.6, 2
 
 
 def insert_shots(sig, cut):
@@ -1105,6 +1113,14 @@ def insert_shots(sig, cut):
         if 0 < s1 - e0 <= INSERT_MAX_S and ((a[:, 0] >= e0) & (a[:, 0] < s1) & (a[:, 1] >= AERIAL_SURE)).any():
             out.append((s0, e1))
     return out
+
+
+def still_shots(sig):
+    """[(start s, end s)] of the pictures held still between two changes of picture (see STILL_NCC)."""
+    ncc, flow = np.asarray(sig['ncc']), np.asarray(sig['motion'])
+    return [((a - 1) / FPS, b / FPS) for a, b in _runs((ncc >= STILL_NCC) & (flow <= STILL_FLOW))
+            if a >= 2 and b < len(ncc) and ncc[a - 1] < STILL_EDGE_NCC and ncc[b] < STILL_EDGE_NCC
+            and STILL_MIN_S <= (b - a) / FPS <= INSERT_MAX_S]
 
 
 # a camera facing the driver, seen by CLIP (user, 2026-10-16: jykQR2dKANc, AlCduyvTAxI, 1MDz3XJ82Oc; the Haar face
@@ -2200,6 +2216,9 @@ def propose(sig, p=PARAMS):
     for a, b in insert_shots(sig, cut):
         keep[int(a * FPS):int(np.ceil(b * FPS))] = False
         notes.append(f'a map or aerial view {a:.0f}-{b:.0f}s')  # (INSERT_CUT reads it back)
+    for a, b in still_shots(sig):
+        keep[int(a * FPS):int(np.ceil(b * FPS))] = False
+        notes.append(f'a still picture {a:.0f}-{b:.0f}s (a map, photo or title card)')  # (INSERT_CUT reads it back)
     for a, b in bob_walks(sig):
         keep[int(a * FPS):int(b * FPS)] = False
         notes.append(f"walking {a:.0f}-{b:.0f}s (the camera bobs at a walker's step rate)")
