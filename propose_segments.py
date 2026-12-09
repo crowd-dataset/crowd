@@ -15227,14 +15227,15 @@ def localities_route(p, plan_dir, mapping):
                 lat, lon = float(row['lat']), float(row['lon'])
             elif e.get('at'):
                 lat, lon = e['at'][0], e['at'][1]
-            # ... else where Apply will put it, as the locality's own map shows it: Klimovsk and Luchinskoe were on
-            # their maps but neither on the drive's, as OpenStreetMap's own match missed both (h14OKwFkhGE; user,
-            # 2026-12-09: "map with drive did not show up when I added new locality")
-            elif (at := _found_at(*e['locality'])):
-                lat, lon = at
             elif (code := _iso2(e['locality'][2])) and (h := _osm_place(
                     ', '.join(x for x in e['locality'][:2] if x), (code,))):
                 lat, lon = h[4], h[5]
+            # ... else where Apply will put it, as the locality's own map shows it: Klimovsk and Luchinskoe were on
+            # their maps but neither on the drive's, as OpenStreetMap's own match missed both (h14OKwFkhGE; user,
+            # 2026-12-09: "map with drive did not show up when I added new locality"). Second, as a page builds
+            # these maps as it loads (146 such localities in scenicalpinedrives)
+            elif (at := _found_at(*e['locality'])):
+                lat, lon = at
             else:
                 continue
         stops.append([float(lat), float(lon), name])
