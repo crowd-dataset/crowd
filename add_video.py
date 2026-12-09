@@ -2146,6 +2146,18 @@ class LocationIQ(Nominatim):
         return super()._construct_url(base_api, {**params, 'key': self.key})
 
 
+# OpenStreetMap places that are no town: an island of a town's name is not where the town is
+NOT_SETTLEMENTS = ('island', 'islet', 'archipelago', 'square', 'sea', 'ocean', 'locality', 'farm', 'isolated_dwelling')
+
+
+def is_settlement(raw):
+    """Whether a geocoder hit (Nominatim's or LocationIQ's raw answer) is a town, village, hamlet, district or
+    municipality, not a river, summit, road or shop of that name."""
+    cls = raw.get('class') or raw.get('category')  # (jsonv2 says "category")
+    return cls == 'place' and raw.get('type') not in NOT_SETTLEMENTS \
+        or cls == 'boundary' and raw.get('type') == 'administrative'
+
+
 def get_coordinates(locality, state, country, locality_data=None):
     """Get locality coordinates: LocationIQ when its key is set, then the public Nominatim (it refused mini's lookups
     as too many, so Apply could not place Bridge of Walls; 2026-10-24), then GeoNames."""
@@ -2165,12 +2177,22 @@ def get_coordinates(locality, state, country, locality_data=None):
         code = common.get_iso2_country_code(common.correct_country(country))
     except (KeyError, LookupError, ValueError):
         code = None
+    # a town of that name before a river or summit of it: "Crawle River, Jamaica" found two rivers before the hamlet
+    # of Crawle River in Clarendon, and the first one was taken (_VMzDcTKg4U; user, 2026-12-09: "prioritise names of
+    # towns instead of geographical objects such as rivers and summits"); else that feature, if nothing else has it
+    feature = None
     for name, geolocator in ([('LocationIQ', LocationIQ(key))] if key else []) + [
             ('Nominatim', Nominatim(user_agent=f"my_geocoding_script_{current_time}"))]:
         try:
-            location = geolocator.geocode(location_query, timeout=5, **({'country_codes': code} if code else {}))
-            if location:
-                return location.latitude, location.longitude
+            found = geolocator.geocode(location_query, exactly_one=False, limit=10, timeout=5,
+                                       **({'country_codes': code} if code else {}))
+            if found:
+                town = next((x for x in found if is_settlement(x.raw)), None)
+                if town:
+                    return town.latitude, town.longitude
+                feature = (found[0].latitude, found[0].longitude)
+                print(f"{name} found no town for '{location_query}', only a {found[0].raw.get('type')}.")
+                break  # (the other geocoder reads the same OpenStreetMap data)
             print(f"{name} returned no result for '{location_query}', trying fallback.")
         except (GeocoderTimedOut, GeocoderUnavailable, GeocoderServiceError) as e:
             print(f"{name} error for '{locality}, {country}': {e}")
@@ -2191,13 +2213,17 @@ def get_coordinates(locality, state, country, locality_data=None):
                         print(f"GeoNames fallback coords for '{locality}': {lat}, {lon}")
                         return float(lat), float(lon)
 
-            # no exact match — take first result
+            # no exact match — the river or summit of that name the geocoder found, else GeoNames' first town
+            if feature:
+                return feature
             first = geonames[0]
             lat, lon = first.get("lat"), first.get("lng")
             if lat and lon:
                 print(f"GeoNames fallback (first result) for '{locality}': {lat}, {lon}")
                 return float(lat), float(lon)
 
+    if feature:
+        return feature
     print(f"Failed to geocode '{locality}, {country}' via all methods.")
     return None, None
 
