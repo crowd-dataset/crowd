@@ -10360,10 +10360,21 @@ def route_localities(title, df, home=None, max_km=None, map_path=None, via_names
     points = [a[4:6]] + list(points[1:-1]) + [b[4:6]]
     # near an end that is a place of its own in the town OpenStreetMap files it under, that town is the end
     # (hykezh8ls8k: the drive into Brooklin was Whitby from 46:11; user, 2026-10-23)
-    for hit, loc in ((a, start), (b, end)):
+    # ... only nearer it than the other end, when that town is the other end: "Ierissos - Xiropotamo" (a beach 4 km off
+    # that OpenStreetMap files under Ierissos) was all Xiropotamo (r_U2mof3YAk, Mln_m0ZNu-w; user, 2026-12-09: "other
+    # videos for this route were the same")
+    for (hit, loc), (o_hit, o_loc) in (((a, start), (b, end)), ((b, end), (a, start))):
         if hit and loc and hit[0] and _name_key(hit[0]) != _name_key(loc[0]):
-            locs = [loc if x and _name_key(x[0]) == _name_key(hit[0]) and _km(*pt, *hit[4:6]) <= 15 else x
+            other = o_hit and o_loc and _name_key(hit[0]) == _name_key(o_loc[0])
+            locs = [loc if x and _name_key(x[0]) == _name_key(hit[0]) and _km(*pt, *hit[4:6]) <= 15
+                    and not (other and _km(*pt, *o_hit[4:6]) < _km(*pt, *hit[4:6])) else x
                     for x, pt in zip(locs, points)]
+    # ... and such an end is a place of its own at its point, a beach's settlement too, which no street shows
+    # (_urban): the reviewer approved Xiropotamo's last minutes
+    for i, ((hit, loc), (o_hit, o_loc)) in enumerate((((a, start), (b, end)), ((b, end), (a, start)))):
+        if hit and loc and o_loc and hit[0] and _name_key(hit[0]) != _name_key(loc[0]) \
+                and _name_key(hit[0]) == _name_key(o_loc[0]) and not own_ends[i]:
+            own_ends[i] = tuple(hit[4:6])
     out, stops, town = [], [], start
     owns = [(own, loc) for own, loc in zip(own_ends, (start, end)) if own]
     for i, loc in enumerate(locs):
