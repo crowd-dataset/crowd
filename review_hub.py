@@ -151,7 +151,9 @@ function goPort(p) {
  <span class="s">{% if b.row %}· row {{ b.row }} {% endif %}· {{ b.state }}</span>
  {%- if b.recheck %}<span class="rc">🔁 {{ b.recheck }}</span>{% endif %}
  {%- if b.wait %}<span class="wt">⏳ {{ b.wait }}</span>{% endif %}</span>
- <span>{{ b.waiting }} of {{ b.proposed }} to review</span></a>
+ <span>{{ b.waiting }} of {{ b.proposed }} to review
+ {%- if b.locating %}<span class="s"> · {{ b.locating }} more once the run has found
+ {{ 'their localities' if b.locating > 1 else 'its locality' }}</span>{% endif %}</span></a>
 {% else %}<p>Nothing to review.</p>{% endfor %}
 {% if unapplied %}<h2>✅ Approved, not in the mapping yet
  <span class="s">({{ unapplied|sum(attribute="count") }} segments)</span></h2>
@@ -335,7 +337,11 @@ def index():
                      else 'still being processed' if not status
                      else f"still being processed on {on[c['name']]}" if c['name'] in on
                      else f"queued on {c.get('host') or 'mini'}: more videos to come")
-            batches.append(dict(name=c['name'], row=c['row'], state=state, waiting=waiting, proposed=proposed))
+            # without the videos its page holds back until the run has looked up their localities (user,
+            # 2026-12-09: drivingwalkingtour said "8 of 150 to review", and its page showed none)
+            held = locating(c['name']) if c['status'] == 'processing' else 0
+            batches.append(dict(name=c['name'], row=c['row'], state=state, waiting=waiting - held, proposed=proposed,
+                                locating=held))
         elif proposed:
             done.append(c['name'])
     known = {c['name'] for c in rc.load_state().values()}
@@ -388,7 +394,8 @@ def index():
             b['recheck'] = f"{n} video{'s' if n > 1 else ''} offered again to check: {why}"
     # ... and those with the most re-offered videos to check first (user, 2026-12-02: "which one is best to check
     # next"); a batch for later stays last, one being analysed again just before it
-    batches.sort(key=lambda b: (b['name'] in later, b['name'] in waits, -rechecked.get(b['name'], (0,))[0]))
+    batches.sort(key=lambda b: (b['name'] in later, not b['waiting'], b['name'] in waits,
+                                -rechecked.get(b['name'], (0,))[0]))
     return render_template_string(PAGE, batches=batches, done=done, health=health, cookies=cookies,
                                   unapplied=unapplied, added=load_added(), hm=day_time)
 
@@ -425,6 +432,16 @@ def recheck_open():
 # meanwhile keeps the old proposal, so the batch says to wait (user, 2026-12-05: passeios_no_rio_com_uber's 301
 # videos re-analysed with the GPS and clock overlay, and its batch on the hub looked ready to review)
 REANALYSING = os.path.join(rc.ROOT, 'reanalysing.json')
+
+
+def locating(name):
+    """How many videos of a batch still running its review page holds back until the run has looked up their
+    localities at its end (propose_segments.unlocated)."""
+    try:
+        with open(os.path.join(rc.ROOT, name, 'plan.json')) as f:
+            return len(ps.unlocated(json.load(f)))
+    except (OSError, ValueError):
+        return 0
 
 
 def reanalysing_open():
