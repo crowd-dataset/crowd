@@ -1444,6 +1444,33 @@ def inset_rectangle(frames):
     return None
 
 
+# two pictures shown together, split down the middle (two dash cams compared: xFniGkUUsHk, "DOD F500 LHD VS новатэк
+# 96650 G1W"; user, 2026-12-09: "video with 2 camera split") or across it (nggxUWeSdgk): the seam steps in SPLIT_ROWS
+# of a frame's rows (or columns) in SPLIT_FRAMES of a contact sheet's 12 frames. Of 20,605 reviewed videos this
+# leaves out 12 rejected ones and 3 approved, RoadtripMaracaibo's "DOS CÁMARAS - UN RECORRIDO" (one above the other;
+# user, 2026-12-09: leave those out too); at 6 frames an approved Sharjah drive too, its towers' edges down the middle
+# (PKM6ZKvkWfg)
+SPLIT_ROWS, SPLIT_FRAMES = 0.4, 7
+
+
+def split_picture(frames):
+    """('side by side' or 'one above the other', how many frames) when SPLIT_FRAMES of a contact sheet's frames
+    show two pictures split in the middle, else None: within 5 px of it, a column (row) where the brightness steps
+    over three times as much as it does around it, along SPLIT_ROWS of the frame's height (width), below (beside)
+    the sheet's time stamp."""
+    sides = tops = 0
+    for f in frames:
+        g = cv2.resize(f, (320, 180), interpolation=cv2.INTER_AREA).astype(np.float32)
+        dx = np.abs(np.diff(g[30:], axis=1))
+        ref = np.median(dx[:, 140:180], axis=1) + 2
+        sides += max(float(np.mean(dx[:, x] > 3 * ref)) for x in range(155, 165)) >= SPLIT_ROWS
+        dy = np.abs(np.diff(g[:, 60:], axis=0))
+        ref = np.median(dy[80:100], axis=0) + 2
+        tops += max(float(np.mean(dy[y] > 3 * ref)) for y in range(85, 95)) >= SPLIT_ROWS
+    best = max((sides, 'side by side'), (tops, 'one above the other'))
+    return (best[1], best[0]) if best[0] >= SPLIT_FRAMES else None
+
+
 # a batch whose videos mostly show the driver in a corner shows it in its others too, faint where the inset's
 # content matches the scenery next to it (hGZmmnwo75o: the light car window beside a light sky; user, 2026-10-31):
 # where PIP_BATCH_N of a batch's videos left out as picture-in-picture share an inset, its undecided videos with
@@ -5651,6 +5678,9 @@ def video_reason(vid, out_dir, sig_path, meta, plan):
     frames = sheet_frames(sheet)
     if inset_rectangle(frames):
         reason = 'another camera is shown in a corner of the picture (picture-in-picture)'
+    elif (split := split_picture(frames)):
+        reason = (f'two cameras shown together, {split[0]} ({split[1]} of {len(frames)} sampled frames split in the '
+                  'middle)')
     elif (n_driver := driver_frames(frames)) >= DRIVER_SHEET_FRAMES:
         reason = f'the camera faces the driver (a big face in {n_driver} of {len(frames)} sampled frames)'
     elif not (driving := gps_drive(sig)) and (n_walk := walking_frames(
