@@ -1,10 +1,10 @@
 """Where a frame of a CROWD detection file is in the upload, and reading the upload's frames by time.
 
-A detection file ``{video}_{start}_{fps}.csv`` was made by YOLO on a clip that the CROWD pipeline (pedestrians-in-youtube,
-``helper_script.trim_video``) cut with MoviePy 1.0.3. MoviePy does not resample: its ffmpeg pipe passes the upload's
-frames on, one per 1/r (r = the stream's nominal rate, ``r_frame_rate``, e.g. 30000/1001 or 29807/1000; a gap in a
-variable-rate upload is filled as ffmpeg's constant-rate conversion fills it), starting with the first frame at or after
-the segment start. So frame k of the file is (about) the frame at
+A detection file ``{video}_{start}_{fps}.csv`` was made by YOLO on a clip that the CROWD pipeline
+(pedestrians-in-youtube, ``helper_script.trim_video``) cut with MoviePy 1.0.3. MoviePy does not resample: its ffmpeg
+pipe passes the upload's frames on, one per 1/r (r = the stream's nominal rate, ``r_frame_rate``, e.g. 30000/1001 or
+29807/1000; a gap in a variable-rate upload is filled as ffmpeg's constant-rate conversion fills it), starting with the
+first frame at or after the segment start. So frame k of the file is (about) the frame at
 
     segment_start + (k - 1) / r
 
@@ -22,8 +22,8 @@ ffmpeg 7.1's fftools/ffmpeg_filter.c video_sync_process and checked against Movi
    edge does not matter for the analyses).
 
 Not OpenCV's ``CAP_PROP_FPS`` (an average for a variable-rate upload: 29.9 for r = 30), not MoviePy's printed rate
-(rounded: 29.81 for 29807/1000, which drifts a frame every ~5 min), not the integer in the file name; and not seeking by
-frame number (``CAP_PROP_POS_FRAMES`` lands on a nearby frame). ``clip_fps`` gives r, ``detection_time``/
+(rounded: 29.81 for 29807/1000, which drifts a frame every ~5 min), not the integer in the file name; and not seeking
+by frame number (``CAP_PROP_POS_FRAMES`` lands on a nearby frame). ``clip_fps`` gives r, ``detection_time``/
 ``detection_frame`` convert, ``first_frame_at`` gives the upload frame a clip starts with, and
 ``FrameReader.frame_at(t, segment_start)`` reads frame k of a file from the frames' own timestamps.
 
@@ -78,8 +78,8 @@ def parse_rate(text: str) -> Optional[float]:
 
 @functools.lru_cache(maxsize=4096)
 def clip_fps(video_path: str | Path) -> float:
-    """r: the nominal rate of the upload's video stream (ffprobe's r_frame_rate, exact), the rate at which the frames of
-    the clip YOLO read follow each other. Falls back to ffmpeg's printed tbr when ffprobe is missing."""
+    """r: the nominal rate of the upload's video stream (ffprobe's r_frame_rate, exact), the rate at which the frames
+    of the clip YOLO read follow each other. Falls back to ffmpeg's printed tbr when ffprobe is missing."""
     try:
         out = subprocess.run([_ffprobe(), "-v", "error", "-select_streams", "v:0", "-show_entries",
                               "stream=r_frame_rate", "-of", "default=nw=1:nk=1", str(video_path)],
@@ -142,9 +142,9 @@ class FrameReader:
     increasing order are read without seeking again.
 
     ``frame_at(t)`` is the frame on screen at t (the last one whose timestamp is not after it). For frame k of a
-    detection file pass the segment start too, ``frame_at(detection_time(start, k, r), segment_start=start)``: the frame
-    MoviePy's clip had in that place (the module docstring: where the clip starts, and how a gap of a variable-rate
-    upload is filled); without segment_start the frame can be one off.
+    detection file pass the segment start too, ``frame_at(detection_time(start, k, r), segment_start=start)``: the
+    frame MoviePy's clip had in that place (the module docstring: where the clip starts, and how a gap of a
+    variable-rate upload is filled); without segment_start the frame can be one off.
 
         reader = FrameReader(path)  # or FrameReader(path, rate=r) when r is known (clip_fps cannot read every path)
         frame = reader.frame_at(detection_time(start, k, reader.rate), segment_start=start)  # BGR, None past the end

@@ -24,9 +24,10 @@ Nothing is changed in place. Writes into --out:
                                   --out DIR
 
 Status per part: unchanged (same rows), recut (same name and segment, other rows), shortened (segment and maybe the
-name change), split (a hole inside: two or more segments), dropped (under 2 s left), mapping_changed (the segment is not in the mapping any more: left alone),
-part_changed (the part file is not the one the log wrote: its whole source is left alone), left (--leave), gone
-(no such part file any more), no_rate. A log whose rows_written is 0 is not checked against the row count.
+name change), split (a hole inside: two or more segments), dropped (under 2 s left), mapping_changed (the segment is
+not in the mapping any more: left alone), part_changed (the part file is not the one the log wrote: its whole source is
+left alone), left (--leave), gone (no such part file any more), no_rate. A log whose rows_written is 0 is not checked
+against the row count.
 """
 import argparse
 import os

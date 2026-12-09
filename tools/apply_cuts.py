@@ -10,8 +10,8 @@ Frame k of a detection CSV is at segment_start + (k - 1) / F in the upload (from
 segment_start), where F is the exact nominal rate of the upload's video stream (r_frame_rate, e.g. 30000/1001 or
 29807/1000; utils/core/video_timing.py): main.py trims each segment with MoviePy 1.0.3, whose ffmpeg pipe passes the
 upload's frames on one per 1/F. F is read from the original video (not OpenCV's average rate, e.g. 29.997 for a
-variable-rate upload, not MoviePy's printed rate, rounded to 29.81 for 29.807, and not the integer in the file name) and
-checked against the highest frame-count of the CSV. Without the video, F is read from the file server (below).
+variable-rate upload, not MoviePy's printed rate, rounded to 29.81 for 29.807, and not the integer in the file name)
+and checked against the highest frame-count of the CSV. Without the video, F is read from the file server (below).
 
     python -m tools.apply_cuts [--videos FOLDER ...] [--bbox FOLDER ...] [--rates FILE] [--no-fetch-rates]
                                [--allow-guessed-rate]
@@ -1058,8 +1058,8 @@ def plans_from_files(csv_index, segments_by_video, video_ids, split_plans):
     was cut (a run that started before the cut was applied, or a file added after apply_cuts ran), which no plan of
     this run splits because the mapping is already cut. Such a file is split into the mapping segments inside it;
     a segment that already has its own file keeps it. Only videos with verified cuts are looked at.
-    A file covers frames 1..its last frame-count; its segment's clip has first_frame_at(end - 1) - first_frame_at(start)
-    frames. More than a second beyond that and it is cut.
+    A file covers frames 1..its last frame-count; its segment's clip has
+    first_frame_at(end - 1) - first_frame_at(start) frames. More than a second beyond that and it is cut.
     """
     plans = {}
     late_logs = []
