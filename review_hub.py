@@ -151,9 +151,7 @@ function goPort(p) {
  <span class="s">{% if b.row %}· row {{ b.row }} {% endif %}· {{ b.state }}</span>
  {%- if b.recheck %}<span class="rc">🔁 {{ b.recheck }}</span>{% endif %}
  {%- if b.wait %}<span class="wt">⏳ {{ b.wait }}</span>{% endif %}</span>
- <span>{{ b.waiting }} of {{ b.proposed }} to review
- {%- if b.locating %}<span class="s"> · {{ b.locating }} more once the run has found
- {{ 'their localities' if b.locating > 1 else 'its locality' }}</span>{% endif %}</span></a>
+ <span>{{ b.waiting }} of {{ b.proposed }} to review</span></a>
 {% else %}<p>Nothing to review.</p>{% endfor %}
 {% if unapplied %}<h2>✅ Approved, not in the mapping yet
  <span class="s">({{ unapplied|sum(attribute="count") }} segments)</span></h2>
@@ -337,11 +335,12 @@ def index():
                      else 'still being processed' if not status
                      else f"still being processed on {on[c['name']]}" if c['name'] in on
                      else f"queued on {c.get('host') or 'mini'}: more videos to come")
-            # without the videos its page holds back until the run has looked up their localities (user,
-            # 2026-12-09: drivingwalkingtour said "8 of 150 to review", and its page showed none)
-            held = locating(c['name']) if c['status'] == 'processing' else 0
-            batches.append(dict(name=c['name'], row=c['row'], state=state, waiting=waiting - held, proposed=proposed,
-                                locating=held))
+            # without the videos its page holds back until the run has looked up their localities, and not listed
+            # when those are all it has (user, 2026-12-09: drivingwalkingtour said "8 of 150 to review", and its
+            # page showed none; "just show rows with channels when i can review videos")
+            waiting -= locating(c['name']) if c['status'] == 'processing' else 0
+            if waiting:
+                batches.append(dict(name=c['name'], row=c['row'], state=state, waiting=waiting, proposed=proposed))
         elif proposed:
             done.append(c['name'])
     known = {c['name'] for c in rc.load_state().values()}
@@ -394,8 +393,7 @@ def index():
             b['recheck'] = f"{n} video{'s' if n > 1 else ''} offered again to check: {why}"
     # ... and those with the most re-offered videos to check first (user, 2026-12-02: "which one is best to check
     # next"); a batch for later stays last, one being analysed again just before it
-    batches.sort(key=lambda b: (b['name'] in later, not b['waiting'], b['name'] in waits,
-                                -rechecked.get(b['name'], (0,))[0]))
+    batches.sort(key=lambda b: (b['name'] in later, b['name'] in waits, -rechecked.get(b['name'], (0,))[0]))
     return render_template_string(PAGE, batches=batches, done=done, health=health, cookies=cookies,
                                   unapplied=unapplied, added=load_added(), hm=day_time)
 
