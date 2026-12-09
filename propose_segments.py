@@ -8224,7 +8224,9 @@ def _osm_place(phrase, country_codes, near=None, reach_km=None, home=None):
         name = _osm_name(r.raw)
         return _name_key(name) == wanted or (_osm_type(r.raw) in ('city', 'town', 'village')
                                              and _name_key(QUALIFIED.sub('', name)) == wanted)
-    r = min(found, key=lambda r: (not exact(r), not in_town(r),
+    # ... and a town before a summit, park or beach of its name (user, 2026-12-09: "prioritise names of towns
+    # instead of geographical objects such as rivers and summits"; add_video.is_settlement)
+    r = min(found, key=lambda r: (not exact(r), not add_video.is_settlement(r.raw), not in_town(r),
                                   _km(near[0], near[1], r.latitude, r.longitude) if near else 0))
     # a province nearer than the place found, in a country with no place of its name, is what the phrase names:
     # "South Holland" of a Rotterdam channel is the Dutch province, not the district in Lincolnshire
