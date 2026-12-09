@@ -6956,6 +6956,14 @@ def big_city_locality(title, df):
     return _title_locality(title, big)
 
 
+def names_own_state(title, loc):
+    """Whether the title names loc's state or province by its name (Ontario for London, ON), outside the US
+    (title_states reads those)."""
+    subs = _subdivisions(common.get_iso2_country_code(common.correct_country(loc[2])) or None) if loc[1] else []
+    names = {sub.name for sub in subs if loc[1] in (sub.code.split('-', 1)[-1], sub.name)}
+    return any(re.search(rf'(?<!\w){re.escape(n)}(?!\w)', title or '', re.IGNORECASE) for n in names)
+
+
 def title_city(title, loc, df):
     """loc, or the big city the title names when loc is none or a far smaller namesake in another state than the
     title names: a channel listed in the United States drives abroad too ("Seoul 7AM Skyline Sunrise" is no Sunrise,
@@ -6973,6 +6981,12 @@ def title_city(title, loc, df):
     if loc is None:
         return big
     if loc[2] == 'United States' and loc[1] in title_states(title):
+        return loc
+    # ... nor one whose own state or province the title names, or its country but not the big city's: "London
+    # Ontario Night Driving 4K | Best City to live in Ontario 🇨🇦" is London, ON, not London, UK (TB5M74I9gCs and 9
+    # more of nairfalimy2's; user, 2026-12-09: "London, ON in title")
+    if loc[2] != big[2] and (names_own_state(title, loc)
+                             or loc[2] in (told := title_countries(title)) and big[2] not in told):
         return loc
     # a longer name that starts with the city's ("Trujillo Alto,Puerto Rico") or the namesake with its state after a
     # comma ("Birmingham, Al.") is the local place
@@ -10346,10 +10360,21 @@ def route_localities(title, df, home=None, max_km=None, map_path=None, via_names
     points = [a[4:6]] + list(points[1:-1]) + [b[4:6]]
     # near an end that is a place of its own in the town OpenStreetMap files it under, that town is the end
     # (hykezh8ls8k: the drive into Brooklin was Whitby from 46:11; user, 2026-10-23)
-    for hit, loc in ((a, start), (b, end)):
+    # ... only nearer it than the other end, when that town is the other end: "Ierissos - Xiropotamo" (a beach 4 km off
+    # that OpenStreetMap files under Ierissos) was all Xiropotamo (r_U2mof3YAk, Mln_m0ZNu-w; user, 2026-12-09: "other
+    # videos for this route were the same")
+    for (hit, loc), (o_hit, o_loc) in (((a, start), (b, end)), ((b, end), (a, start))):
         if hit and loc and hit[0] and _name_key(hit[0]) != _name_key(loc[0]):
-            locs = [loc if x and _name_key(x[0]) == _name_key(hit[0]) and _km(*pt, *hit[4:6]) <= 15 else x
+            other = o_hit and o_loc and _name_key(hit[0]) == _name_key(o_loc[0])
+            locs = [loc if x and _name_key(x[0]) == _name_key(hit[0]) and _km(*pt, *hit[4:6]) <= 15
+                    and not (other and _km(*pt, *o_hit[4:6]) < _km(*pt, *hit[4:6])) else x
                     for x, pt in zip(locs, points)]
+    # ... and such an end is a place of its own at its point, a beach's settlement too, which no street shows
+    # (_urban): the reviewer approved Xiropotamo's last minutes
+    for i, ((hit, loc), (o_hit, o_loc)) in enumerate((((a, start), (b, end)), ((b, end), (a, start)))):
+        if hit and loc and o_loc and hit[0] and _name_key(hit[0]) != _name_key(loc[0]) \
+                and _name_key(hit[0]) == _name_key(o_loc[0]) and not own_ends[i]:
+            own_ends[i] = tuple(hit[4:6])
     out, stops, town = [], [], start
     owns = [(own, loc) for own, loc in zip(own_ends, (start, end)) if own]
     for i, loc in enumerate(locs):
