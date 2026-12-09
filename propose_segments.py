@@ -6956,6 +6956,14 @@ def big_city_locality(title, df):
     return _title_locality(title, big)
 
 
+def names_own_state(title, loc):
+    """Whether the title names loc's state or province by its name (Ontario for London, ON), outside the US
+    (title_states reads those)."""
+    subs = _subdivisions(common.get_iso2_country_code(common.correct_country(loc[2])) or None) if loc[1] else []
+    names = {sub.name for sub in subs if loc[1] in (sub.code.split('-', 1)[-1], sub.name)}
+    return any(re.search(rf'(?<!\w){re.escape(n)}(?!\w)', title or '', re.IGNORECASE) for n in names)
+
+
 def title_city(title, loc, df):
     """loc, or the big city the title names when loc is none or a far smaller namesake in another state than the
     title names: a channel listed in the United States drives abroad too ("Seoul 7AM Skyline Sunrise" is no Sunrise,
@@ -6973,6 +6981,12 @@ def title_city(title, loc, df):
     if loc is None:
         return big
     if loc[2] == 'United States' and loc[1] in title_states(title):
+        return loc
+    # ... nor one whose own state or province the title names, or its country but not the big city's: "London
+    # Ontario Night Driving 4K | Best City to live in Ontario 🇨🇦" is London, ON, not London, UK (TB5M74I9gCs and 9
+    # more of nairfalimy2's; user, 2026-12-09: "London, ON in title")
+    if loc[2] != big[2] and (names_own_state(title, loc)
+                             or loc[2] in (told := title_countries(title)) and big[2] not in told):
         return loc
     # a longer name that starts with the city's ("Trujillo Alto,Puerto Rico") or the namesake with its state after a
     # comma ("Birmingham, Al.") is the local place
@@ -8210,9 +8224,7 @@ def _osm_place(phrase, country_codes, near=None, reach_km=None, home=None):
         name = _osm_name(r.raw)
         return _name_key(name) == wanted or (_osm_type(r.raw) in ('city', 'town', 'village')
                                              and _name_key(QUALIFIED.sub('', name)) == wanted)
-    # ... and a town before a summit, park or beach of its name (user, 2026-12-09: "prioritise names of towns
-    # instead of geographical objects such as rivers and summits"; add_video.is_settlement)
-    r = min(found, key=lambda r: (not exact(r), not add_video.is_settlement(r.raw), not in_town(r),
+    r = min(found, key=lambda r: (not exact(r), not in_town(r),
                                   _km(near[0], near[1], r.latitude, r.longitude) if near else 0))
     # a province nearer than the place found, in a country with no place of its name, is what the phrase names:
     # "South Holland" of a Rotterdam channel is the Dutch province, not the district in Lincolnshire
