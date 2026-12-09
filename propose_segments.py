@@ -10591,6 +10591,7 @@ def split_routes(plan_path):
         p = json.loads(json.dumps(plan[vid]))
         if not split_route(p, df[title_reach(df, in_reach, p.get('drive_title') or p.get('title'))], home):
             continue
+        latin_localities(p)
         with plan_lock(plan_path):  # write only if the video is still untouched in the plan on disk
             with open(plan_path) as f:
                 current = json.load(f)
@@ -12203,6 +12204,22 @@ def not_latin(name):
                                          and 'LATIN' not in unicodedata.name(c, '') for c in name)
 
 
+def latin_localities(p):
+    """A proposal's states and towns only in another script are not offered (s4w6a0_vGfQ: Chenjia Village, 浙江省;
+    user, 2026-10-30: "don't offer names of localities and states in local language"); Faʻaʻā is fine. A town the
+    title writes in Latin letters takes the title's spelling (title_spelling). Run as soon as a proposal is located,
+    the early step's too: it shows in an open review page before the full step (IbKKdhgYldI offered Сремска Рача
+    for the title's Sremska Rača; user, 2026-12-09)."""
+    for e in p.get('entries', []):
+        if (loc := e.get('locality')) and not_latin(loc[0]) and (own := title_spelling(loc[0], p.get('title'))):
+            e['locality'] = [own, None if not_latin(loc[1]) else loc[1], loc[2]]  # as the title writes it
+        elif loc and not_latin(loc[0]):
+            p['note'] = f"{p.get('note') or ''}; locality {loc[0]} left out (not in Latin letters)".lstrip('; ')
+            e['locality'] = None
+        elif loc and not_latin(loc[1]):
+            e['locality'] = [loc[0], None, loc[2]]
+
+
 def told_countries(title):
     """The countries a title names, but as part of a longer name ("Jersey City", "Mt. Lebanon", "Jamaica Queens").
     A country opening the title or a part of it ("Andorra Andorra Center, Gopro", "... / Portugal Fatima Center") is
@@ -13091,6 +13108,7 @@ def process_channel(url, country, out_dir, pause_s=15, limit=None, download=True
         except Exception as e:  # a lookup gone wrong must not stop the batch
             print(f'  town signs not used ({type(e).__name__})', flush=True)
         town_sign_hint(plan[vid], sig_path, out_dir, df)
+        latin_localities(plan[vid])
         shutil.rmtree(os.path.join(out_dir, f'{vid}_open.tmp'), ignore_errors=True)  # screen_locality's frames
         commit([vid])  # appears in an open review page straight away
 
@@ -13470,16 +13488,8 @@ def process_channel(url, country, out_dir, pause_s=15, limit=None, download=True
             p.pop('entries')
             p['exclude'] = ('nothing names a place (title, description, chapters, GPS) and the channel films in no '
                             'one city: no locality to give it')
-    for p in new:  # a state or town only in another script is not offered (s4w6a0_vGfQ: Chenjia Village, 浙江省;
-        # user, 2026-10-30: "don't offer names of localities and states in local language"); Faʻaʻā is fine
-        for e in p.get('entries', []):
-            if (loc := e.get('locality')) and not_latin(loc[0]) and (own := title_spelling(loc[0], p.get('title'))):
-                e['locality'] = [own, None if not_latin(loc[1]) else loc[1], loc[2]]  # as the title writes it
-            elif loc and not_latin(loc[0]):
-                p['note'] = f"{p.get('note') or ''}; locality {loc[0]} left out (not in Latin letters)".lstrip('; ')
-                e['locality'] = None
-            elif loc and not_latin(loc[1]):
-                e['locality'] = [loc[0], None, loc[2]]
+    for p in new:
+        latin_localities(p)
     merges = load_merges()
     for p in new:  # a town the reviewer counts in a bigger city nearby (merged_locality): that city
         for e in p.get('entries', []):
