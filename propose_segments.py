@@ -6513,6 +6513,8 @@ COUNTRY_ALIASES = {'England': 'United Kingdom', 'Scotland': 'United Kingdom', 'W
                    'Ivory Coast': "Côte d'Ivoire",
                    'Swaziland': 'Eswatini', 'Burma': 'Myanmar', 'East Timor': 'Timor-Leste',
                    'Cape Verde': 'Cabo Verde', 'UAE': 'United Arab Emirates',
+                   # (all 94 approved titles with it are in Saudi Arabia: "UAE KSA Boarder Al Batha to Dammam 4K")
+                   'KSA': 'Saudi Arabia',
                    # the two Congos by their everyday names, French ones too ("République démocratique du Congo
                    # Goma Centre ville", JX_e7moqgkE: its "République" was Paris; user, 2026-12-05: "city in
                    # title"); "Congo" alone may be either
@@ -7167,6 +7169,14 @@ def ordinary(word):
     2026-10-19: be careful with common English words), "welcome" is none."""
     w = word.lower()
     return w in COMMON_WORDS and w not in _mapping_names()
+
+
+def plain_word(name, text):
+    """Whether a text (a description) writes a locality's name at least twice as an ordinary lowercase word, hashtags,
+    links and addresses aside: "kota" (Indonesian for city) in "BSD City merupakan proyek kota terencana"."""
+    text = re.sub(r'#\w+|https?://\S+|\S+@\S+|\S+\.(?:com|org|net)\S*', ' ', text or '')
+    return name != name.lower() and len(re.findall(
+        rf'(?<![\w/.@-]){re.escape(name.lower())}(?![\w/.@-])', text)) >= 2
 
 
 FLAG = re.compile('[\U0001F1E6-\U0001F1FF]')
@@ -13252,8 +13262,12 @@ def process_channel(url, country, out_dir, pause_s=15, limit=None, download=True
                     reach |= np.array([_km(early_home[3], early_home[4], la, lo) <= ABROAD_KM
                                        for la, lo in zip(df['lat'], df['lon'])])
                 early = early_home, reach
-            locate_now(plan[vid], df[title_reach(df, early[1], meta['title'])], early[0],
-                       sig_path if analysed else None, meta, boilerplate)
+            reach = title_reach(df, early[1], meta['title'])
+            # (only the countries a title names when one is the channel's own: "Alexandria, St Ann, Jamaica" from a
+            # Jamaican channel is no Alexandria in Egypt; injamaica, user, 2026-12-10)
+            if country in (named := title_countries(meta['title'])):
+                reach = reach & df['country'].isin(named)
+            locate_now(plan[vid], df[reach], early[0], sig_path if analysed else None, meta, boilerplate)
         except Exception as e:  # a lookup gone wrong must not stop the batch; the full step tries again
             print(f'  locality not found yet ({type(e).__name__})', flush=True)
         if montages and analysed:
@@ -13308,17 +13322,30 @@ def process_channel(url, country, out_dir, pause_s=15, limit=None, download=True
             # nothing is found there (of 4,413 reviewed titles naming a country, 85 more located right; looking
             # there only lost 8: "Egejska Makedonija" is in Greece, "Jersey City" in New Jersey, "KSA" unread)
             named = title_countries(p['title'])
-            reaches = ([df['country'].isin(named)] if named else []) + [in_reach]
+            # ... and only there when it names the channel's own country: "Hamilton Mountain, St Mary, Jamaica" from
+            # a Jamaican channel is no Hamilton, ON, where it had filmed, nor its description's "Windsor Road" Windsor,
+            # ON
+            # (injamaica; user, 2026-12-10: "wrong localities in 2 countries offered")
+            at_home = country in named
+            reaches = ([df['country'].isin(named)] if named else []) + ([] if at_home else [in_reach])
             found = next(filter(None, (_title_locality(p['title'], df[r & (df['country'] != country)], exact_case=True)
                                        for r in reaches)), None)
             if found and home and not abroad_is_nearest(found, df, home, country):
+                found = None
+            # ... nor, in a title naming no country, a word its description uses as an ordinary one: "Teras Kota" (a
+            # mall) in an Indonesian channel's "Driving Around BSD City" is no Kota, Japan ("kota" is a city;
+            # gMpnFTLBbIs; user, 2026-12-10). Of 1,185 approved title towns abroad, the 2 with lowercase names in
+            # their descriptions (tag lists) named their country in the title
+            if found and not named and plain_word(found[0], metas.get(p['video'], {}).get('description')):
                 found = None
             # ... nor a town named like a state of the channel's country, its own state or country unnamed: "Village
             # of ERIN Ontario" from Toronto is in Ontario, not Ontario, OR (54UnPX4a8EY; user, 2026-10-30)
             if found and home and home_state_name(found, p['title'], home[2]):
                 found = None
             if not found:
-                found = description_locality(metas.get(p['video'], {}).get('description'), df[in_reach], boilerplate)
+                found = description_locality(metas.get(p['video'], {}).get('description'),
+                                             df[in_reach & df['country'].isin(named)] if at_home else df[in_reach],
+                                             boilerplate)
                 if found:
                     p['note'] = f"{p['note']}; locality {found[0]} from the description".lstrip('; ')
             if found:
@@ -13351,6 +13378,10 @@ def process_channel(url, country, out_dir, pause_s=15, limit=None, download=True
                               None if far else home)
             start = ends[0][1] if ends else None
             reach, at = in_reach, None if ends else _locality_anchor(titled, df)
+            # a title naming the channel's own country keeps its chapters there: "Rae Town" in Kingston is no Behchokǫ̀
+            # (once Rae), NT, nor "Richmond" in St Mary Richmond, BC (injamaica; user, 2026-12-10)
+            if country in (named := title_countries(p['title'])):
+                reach = reach & df['country'].isin(named)
             # in the states of its ends: no Venice, FL on a drive along the coast of LA
             if ends and start and start[1]:
                 reach = in_reach & df['state'].isin({start[1]} | ({ends[1][1][1]} if ends[1][1] else set()))
