@@ -175,6 +175,9 @@ function goPort(p) {
 {% if done %}<details class="done"><summary>All decided ({{ done|length }})</summary>{{ done|join(', ') }}</details>
 {%- endif %}
 {% if added %}<h2>📥 Videos added per day <span class="s">(last {{ added.days|length }} days)</span></h2>
+{% if added.lost %}<p class="warn" style="color:#c62828;font-weight:600">⚠ {{ added.lost|length }} video{{ 's'
+ if added.lost|length > 1 }} saved by the add-video form {{ 'are' if added.lost|length > 1 else 'is' }} in no mapping
+ file (overwritten?): {{ added.lost[:10]|join(', ') }}</p>{% endif %}
 <p class="ok">By who added them (the mapping file each first appeared in), as of {{ hm(added.built) }}; Applies
  count within 10 minutes, pushed videos from the nightly build with the dataset figures</p>
 <table class="days"><tr><th>day</th>{% for who in added.people %}<th>{{ who }}</th>{% endfor %}<th>all</th>
