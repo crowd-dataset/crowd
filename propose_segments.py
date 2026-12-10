@@ -7512,6 +7512,21 @@ LEAD_WORDS = {'in', 'into', 'to', 'from', 'through', 'thru', 'around', 'across',
               'autumn', 'at', 'on', 'by', 'for', 'with'}
 
 
+# towns named by a word that means a town in another language, joined to a name word before or after it, are part of
+# that name: Malay and Indonesian "kota" (city) in "Kota Baru Lampung", "Kota Tinggi", "Tol Dalam Kota" (wahyusidori,
+# gKW0elZd3T0; user, 2026-12-10: "Kota is indonesian word for town"), not "Kota Town Gamagori City" (Kota, Aichi). Of
+# reviewed titles with it only those two were approved in a Kota
+WORD_TOWNS = {'kota'}
+
+
+def _in_a_name(title, start, end):
+    """Whether a WORD_TOWNS name at title[start:end] is joined to a capitalised name word before or after it (not
+    Town, City or a lead-in)."""
+    m = re.match(r"\s+([^\W\d_][\w'’.-]*)", title[end:])
+    after = bool(m and m.group(1)[0].isupper() and m.group(1).lower().rstrip('.') not in ('town', 'city'))
+    return after or _ends_a_name(title, start)
+
+
 def _ends_a_name(title, at):
     """Whether the word before position `at` of the title is a capitalised name word, not a lead-in."""
     m = re.search(r"([A-Za-z][\w'’.]*)\s+$", title[:at])
@@ -7598,7 +7613,8 @@ def _title_locality(title, df, exact_case=False, word_needs_state=False):
                      and not (word_needs_state
                               and (other := re.match(r',\s*([A-Z]{2})\b', (title or '')[m.end():]))
                               and other.group(1) != state)
-                     and not (name.lower() in LANDFORM_TOWNS and _ends_a_name(title or '', m.start()))]
+                     and not (name.lower() in LANDFORM_TOWNS and _ends_a_name(title or '', m.start()))
+                     and not (name.lower() in WORD_TOWNS and _in_a_name(title or '', m.start(), m.end()))]
             if spans:
                 state = row['state'] if isinstance(row['state'], str) else None
                 found.update(((row['locality'], state, row['country']), s) for s in spans)
@@ -10693,7 +10709,8 @@ def _big_cities(_mtime_ns):
 def big_city_countries(title):
     """The countries of the BIG_CITY_ANYWHERE cities a title names, as written (a capital first)."""
     return sorted({c for name, c in _big_cities(add_video._mtime_ns(add_video.FILE_PATH))
-                   if re.search(rf'(?<!\w){re.escape(name)}(?!\w)', title or '')})
+                   if any(not (name.lower() in WORD_TOWNS and _in_a_name(title or '', m.start(), m.end()))
+                          for m in re.finditer(rf'(?<!\w){re.escape(name)}(?!\w)', title or ''))})
 
 
 PAIR_KM = 150  # see pair_country
