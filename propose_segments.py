@@ -14515,15 +14515,23 @@ function activeRow() {
 }
 // the keys act on the segment clicked last (any of its buttons or boxes) while its video plays, whatever part of
 // the video is showing (user, 2026-10-11); else on the one the playback is in
-let clickedRow = null;
-document.addEventListener('click', e => { const r = e.target.closest('tr.seg'); if (r) clickedRow = r; }, true);
+let clickedRow = null, clickedDuring = null;
+// (with the segment playing at the click: the outline leaves the clicked row only for another one the playback
+// reaches after it, so a click on the second segment while the first plays stays there; uJuagI7rDJg's St. John's
+// went to the group of the playing segment, which had it, not to the clicked one without a locality; user,
+// 2026-12-10)
+document.addEventListener('click', e => {
+  const r = e.target.closest('tr.seg');
+  if (r) { clickedDuring = activeRow(); clickedRow = r; }
+}, true);
 function keyRow() {
   // the row clicked last, until the playback reaches another segment of the video: then the outline follows it
   // (user, 2026-10-14: XDBi8ukETEA's stayed on the first segment while the second played)
   const video = ytReady && playingVideo(), here = activeRow();
   if (clickedRow && document.contains(clickedRow) && clickedRow.dataset.video === video) {
     const t = ytPlayer.getCurrentTime();
-    if (!(here && here !== clickedRow && +here.dataset.start <= t && t <= +here.dataset.end)) return clickedRow;
+    if (!(here && here !== clickedRow && here !== clickedDuring && +here.dataset.start <= t
+          && t <= +here.dataset.end)) return clickedRow;
     clickedRow = null;
   }
   return here;
@@ -14733,7 +14741,7 @@ new ResizeObserver(() => document.documentElement.style.setProperty(
 function goToNextOpen(row) {
   const next = nextOpen(row);
   if (!next) return;
-  clickedRow = next;  // the keys go on with it
+  clickedRow = next; clickedDuring = null;  // the keys go on with it
   const target = next.closest('.video') === row.closest('.video') ? next : next.closest('.video');
   target.scrollIntoView({ behavior: 'smooth', block: 'start' });
   play(next.dataset.video, +next.dataset.start);
@@ -14781,7 +14789,9 @@ async function suggest(input) {
 // a locality of the channel's earlier videos (header), clicked: set for the selected video, in the group of its
 // outlined segment, else its first group whose locality can still change (user, 2026-11-17)
 function useChannelPlace(a) {
-  const row = keyRow(), video = row ? row.dataset.video : ytReady && playingVideo();
+  // the segment clicked last, playing or not, else the one the keys act on
+  const row = (clickedRow && document.contains(clickedRow) && clickedRow) || keyRow();
+  const video = row ? row.dataset.video : ytReady && playingVideo();
   const boxes = [...document.querySelectorAll(`.locbox[data-video="${video}"]`)];
   const box = (row && boxes.find(b => b.dataset.entry === row.dataset.entry)) || boxes[0];
   if (!box) { alert(video ? `${video}: its locality cannot change any more` : 'Play or click a video first'); return; }
@@ -15232,7 +15242,7 @@ function toFirstOpen() {
   const row = [...document.querySelectorAll('tr.seg:not(.applied)')]
     .find(r => !r.classList.contains('approve') && !r.classList.contains('reject'));
   if (!row) return;
-  clickedRow = row;  // the keys go on with it
+  clickedRow = row; clickedDuring = null;  // the keys go on with it
   // at once, not smoothly: the jump can cross the whole page
   window.scrollTo({ top: row.closest('.video').getBoundingClientRect().top + window.scrollY - 8 });
   play(row.dataset.video, +row.dataset.start);
@@ -15287,7 +15297,7 @@ function entryLocality(row) {
 function goToProblem(row, video) {
   const el = row || (video && document.querySelector(`.video[data-video="${video}"]`));
   if (!el) return;
-  if (row) clickedRow = row;  // the keys go on with it
+  if (row) { clickedRow = row; clickedDuring = null; }  // the keys go on with it
   window.scrollTo({ top: el.closest('.video').getBoundingClientRect().top + window.scrollY - 8 });
   if (row) play(row.dataset.video, +row.dataset.start);
   else play(video, 0);
