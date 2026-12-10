@@ -9884,10 +9884,13 @@ DASH_NOT_PLACE = NOT_PLACE | STREET_WORDS | {'day', 'time', 'lapse', 'sunny', 'w
                                              'motorway', 'raw', 'uncut', 'pov', 'boulevard', 'city', 'town', 'into',
                                              'to', 'from', 'via'}
 _PAIR_NAME = rf"{_DASH_WORD}(?: (?:(?:aan|op|den|de) )*{_DASH_WORD})*"
-BARE_PAIR = re.compile(rf"\s*({_PAIR_NAME})(?:\s+[-–—]\s*|\s*[-–—]\s+|[-–—](?=[^_]*_\d))({_PAIR_NAME})"
-                       r"(?:\s*\([^)]*\))?(?:\s*$|\.(?:\s|$)|[_ ]\d{6,8}(?:_\d+)?(?:\.\w+)?$|\s+\d{4}$|\s+(?=[a-z])"
-                       # ... or a day's date with dots: "Pernik - Sofia 9.12.2025" (see drive_title)
-                       r"|\s*\d{1,2}\.\d{1,2}\.\d{2,4}\.?\s*$)")
+_BARE_END = (r"(?:\s*\([^)]*\))?(?:\s*$|\.(?:\s|$)|[_ ]\d{6,8}(?:_\d+)?(?:\.\w+)?$|\s+\d{4}$|\s+(?=[a-z])"
+             # ... or a day's date with dots: "Pernik - Sofia 9.12.2025" (see drive_title)
+             r"|\s*\d{1,2}\.\d{1,2}\.\d{2,4}\.?\s*$)")
+BARE_PAIR = re.compile(rf"\s*({_PAIR_NAME})(?:\s+[-–—]\s*|\s*[-–—]\s+|[-–—](?=[^_]*_\d))({_PAIR_NAME})" + _BARE_END)
+# ... joined by a bare hyphen: one word each ("Turbe-Travnik mart 2018"; see drive_title)
+BARE_HYPHEN = re.compile(r"\s*([A-ZÀ-ÞŁŚŻŹĆŃČŘŠŽĚŮ][a-zà-ÿąćęłńóśźżčďěňřšťůž'’]+)-"
+                         r"([A-ZÀ-ÞŁŚŻŹĆŃČŘŠŽĚŮ][a-zà-ÿąćęłńóśźżčďěňřšťůž'’]+)" + _BARE_END)
 DOTTED_DATE = re.compile(r'\b\d{1,2}\.\d{1,2}\.\d{2,4}\b')  # "9.12.2025" (see drive_title)
 # ... with the country and a note after commas: "Tivat - Budva, Crna Gora, magistralni put, avgust 2025." (yIxjay8WbXM)
 PAIR_COUNTRY = re.compile(rf"\s*({_PAIR_NAME})\s+[-–—]\s+({_PAIR_NAME}),\s*([^,.|]+?)\s*(?:[,.|]|$)")
@@ -10157,6 +10160,11 @@ def drive_title(title, description):
     # the middle", proposed as Sofia all through)
     for part in [title] + (re.split(r'\s*\|\s*', title) if '|' in title else []):
         m = BARE_PAIR.match(part)
+        # ... or a bare hyphen, as HYPHEN_DRIVE: both towns of the mapping, the two together none ("Turbe-Travnik mart
+        # 2018", kWJjAmgBvVs; user, 2026-12-10: "drive between 2 towns in title", proposed as Turbe all through)
+        if not m and (h := BARE_HYPHEN.match(part)) and h[1].lower() in _all_mapping_names() \
+                and h[2].lower() in _all_mapping_names() and f'{h[1]}-{h[2]}'.lower() not in _all_mapping_names():
+            m = h
         # (a part needs a day's date after it, not in brackets: "Omaha - Nebraska | USA" and streets of a city,
         # "Prelungirea Ghencea - Bulevardul Ghencea | Bucuresti", have none; nor countries, "Bulgaria - Greece")
         if m and part != title and (any(title_countries(x) for x in (m[1], m[2]))
@@ -10445,6 +10453,15 @@ def route_localities(title, df, home=None, max_km=None, map_path=None, via_names
     for i, ((hit, loc), (o_hit, o_loc)) in enumerate((((a, start), (b, end)), ((b, end), (a, start)))):
         if hit and loc and o_loc and hit[0] and _name_key(hit[0]) != _name_key(loc[0]) \
                 and _name_key(hit[0]) == _name_key(o_loc[0]) and not own_ends[i]:
+            own_ends[i] = tuple(hit[4:6])
+    # ... and so is an end in no town of 1,000 people (_urban: a village), at its point: the title names it ("Brčko -
+    # Vršani", wn2bGODDJK4: all rural after Brčko; the reviewer approved Vršani's last 1:32; user, 2026-12-10: "drive
+    # between 2 towns in title")
+    # ... when the place found is the one the title names (else another place, Bangora for Palini, Běleč for Bzová):
+    # of 25 reviewed such ends with footage approved, 15 were approved there (5 of them Xiropotamo's, as above)
+    for i, (hit, loc) in enumerate(((a, start), (b, end))):
+        if hit and loc and not own_ends[i] and named_ends[i] and _name_key(loc[0]) == _name_key(
+                named_ends[i].split(',')[0]) and not _urban(*hit[4:6]):
             own_ends[i] = tuple(hit[4:6])
     out, stops, town = [], [], start
     owns = [(own, loc) for own, loc in zip(own_ends, (start, end)) if own]
