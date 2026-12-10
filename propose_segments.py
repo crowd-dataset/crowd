@@ -8580,6 +8580,24 @@ def _leading_town(phrase, codes, home=None):
     return None
 
 
+def _town_before_country(phrase, codes):
+    """The town or village OpenStreetMap finds, in that country, for the words of a phrase before a country's name
+    in it (one of codes), when it is called (nearly) so, else None: see place_localities."""
+    words = phrase.split(',')[0].split()
+    for k in range(1, len(words)):
+        n = next((n for n in (3, 2, 1) if k + n <= len(words)
+                  and _name_key(' '.join(words[k:k + n])) in _country_keys()), 0)
+        code = n and common.get_iso2_country_code(common.correct_country(' '.join(words[k:k + n])))
+        q = ' '.join(words[:k])
+        if not code or code not in codes or len(q) < 4 or k == 1 and ordinary(q):
+            continue
+        h = _osm_place(q, (code,))
+        if not h or h[-1] not in ('city', 'town', 'village') or not h[0]:
+            return None
+        return h if difflib.SequenceMatcher(None, _name_key(h[0]), _name_key(q)).ratio() >= 0.8 else None
+    return None
+
+
 def misspelt_told(phrases, df, countries):
     """[(locality, phrase)] of the mapping locality of the countries a title names (told_countries) that a phrase's
     words (one to three in a row) misspell, when exactly one: same first letter, spelled at least MISSPELT_RATIO alike
@@ -8690,6 +8708,9 @@ def place_localities(phrases, df, home=None, seat=False, lead=False):
     # 2026-12-05: "city in title"); not a word of every day ("Grand"). lead: only for a title that opens with its
     # country (told_countries), as those do: elsewhere "Baltimore/Washington International Airport" was Washington
     hits = [(p, h or lead and _leading_town(p, codes, home)) for p, h in hits]
+    # ... and the words before a country's name in it, in that country: "Donja Lastva Montenegro Crna Gora Driving
+    # Tour" (kFJBd-lhARA; user, 2026-12-10: "town in title", proposed with none)
+    hits = [(p, h or _town_before_country(p, codes)) for p, h in hits]
     # ... and as written when the name with its state is nothing to OpenStreetMap: "Elmhurst Queens, New York" is
     # not found, "Elmhurst Queens" is New York City (usable keeps such a hit to the state named; NrJkGqKNQfU, user,
     # 2026-10-28: "York" of "New York" had made two states named, so the names were looked up as written)
