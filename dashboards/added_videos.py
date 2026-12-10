@@ -26,6 +26,7 @@ WORK = os.path.expanduser('~/dataset-page/work')
 OUT = str(Path(__file__).resolve().parent.parent / '_output/proposals/added_videos.json')
 PLANS = str(Path(__file__).resolve().parent.parent / '_output/proposals')  # the review plans, CHANNEL/plan.json
 MAPPING = str(Path(__file__).resolve().parent.parent / 'mapping.csv')  # the one the review pages on mini apply to
+FORM_MAPPING = str(Path(__file__).resolve().parent.parent / 'mapping-pavlo.csv')  # the add_video form's on mini
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from utils.analytics.contributors import MAIN, video_ids  # noqa: E402  (mapping.csv's: Pavlo)
 
@@ -59,7 +60,7 @@ def applied_times(plans=PLANS):
     return times
 
 
-def build(work=WORK, out=OUT, today=None, plans=PLANS, mapping=MAPPING):
+def build(work=WORK, out=OUT, today=None, plans=PLANS, mapping=MAPPING, form_mapping=FORM_MAPPING):
     today = today or date.today()
     days = [(today - timedelta(days=i)).isoformat() for i in range(DAYS)]
     applied = applied_times(plans)
@@ -81,17 +82,33 @@ def build(work=WORK, out=OUT, today=None, plans=PLANS, mapping=MAPPING):
     made = datetime.fromtimestamp(os.path.getmtime(contributors)).date().isoformat()
     try:
         with open(mapping, encoding='utf-8') as f:
-            new = video_ids(f.read()) - known
+            have = video_ids(f.read())
     except OSError:
-        new = set()
-    new |= {v for v, t in applied.items() if v not in known and datetime.fromtimestamp(t).date().isoformat() >= made}
+        have = set()
+    new = have - known
+    try:  # (form saves not merged yet)
+        with open(form_mapping, encoding='utf-8') as f:
+            have |= video_ids(f.read())
+    except OSError:
+        pass
+    # ... only those in a mapping file: four form saves of 2026-12-10 counted while a correction script had copied
+    # mapping.csv over mapping-pavlo.csv without them (user: "they should show up under Pavlo"); such videos are
+    # listed as lost instead, for the hub to say so
+    recent = {v for v, t in applied.items() if v not in known and datetime.fromtimestamp(t).date().isoformat() >= made}
+    new |= recent & have
+    try:
+        with open(os.path.join(plans, 'form_added.json')) as f:
+            form = set(json.load(f))
+    except (OSError, ValueError):
+        form = set()
+    lost = sorted((recent & form) - have)
     for video in new:
         day = datetime.fromtimestamp(applied[video]).date().isoformat() if video in applied else made
         if day in days:
             counts[day][MAIN] += 1
     total = sum(counts.values(), collections.Counter())
     data = dict(built=time.time(), people=[who for who, _ in total.most_common()],
-                days=[dict(day=d, counts=dict(counts[d])) for d in days])
+                days=[dict(day=d, counts=dict(counts[d])) for d in days], lost=lost)
     os.makedirs(os.path.dirname(out), exist_ok=True)
     with open(out + '.tmp', 'w') as f:
         json.dump(data, f)
