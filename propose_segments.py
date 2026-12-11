@@ -7518,6 +7518,26 @@ LEAD_WORDS = {'in', 'into', 'to', 'from', 'through', 'thru', 'around', 'across',
 # gKW0elZd3T0; user, 2026-12-10: "Kota is indonesian word for town"), not "Kota Town Gamagori City" (Kota, Aichi). Of
 # reviewed titles with it only those two were approved in a Kota
 WORD_TOWNS = {'kota'}
+# a town named like an English word of praise is that word before a noun it praises or after "very", "so", "a" ...:
+# "Trinidad Streets. Nice Place to visit!" is no Nice, France (cfb4Vi52tvs; user, 2026-12-11: "not Nice, France, but
+# nice"), nor "Nice View", "Very Nice City", "NICE WEATHER"; "Driving from Nice France", "The Side of Nice They Don't
+# Show", "France by Road - Nice - east to West" (the 3 reviewed titles approved in Nice) stay. Of reviewed titles with
+# "Nice" 75 no longer name it, none approved there
+PRAISE_TOWNS = {'nice'}
+PRAISED = re.compile(r"(?i)\s+(?:and\s+)?(?:places?|views?|scener(?:y|ies)|towns?|city|cities|weather|condition|music|"
+                     r"night|rides?|drives?|driving|days?|morning|evening|afternoon|hangout|spots?|area|roads?|"
+                     r"streets?|boats?|cars?|work|attitude|shoot|breeze|landscapes?|mural|decor|lounge|"
+                     r"neighbou?rhoods?|village|beach|trip|tour|vibes?|calm|sunny|cloudy|tropical|vibrant|fantastic|"
+                     r"time|ones?|things?|part|to\s+(?:see|meet|be|have|visit|know|watch))\b")
+# ... but after "of", "in", "to" it is the town: "Downtown of Nice City"
+PLACE_BEFORE = re.compile(r"(?i)\b(?:of|in|to|from|around|at|near|through|visit(?:ing)?)\s+$")
+PRAISING = re.compile(r"(?i)\b(?:very|so|super|really|such|a|an|is|was|are|were|looks?|quite|pretty)\s+$")
+
+
+def _praise(title, start, end):
+    """Whether a PRAISE_TOWNS name at title[start:end] is the word of praise (see PRAISE_TOWNS)."""
+    return bool(PRAISING.search(title[:start])
+                or (PRAISED.match(title[end:]) and not PLACE_BEFORE.search(title[:start])))
 
 
 def _in_a_name(title, start, end):
@@ -7615,7 +7635,8 @@ def _title_locality(title, df, exact_case=False, word_needs_state=False):
                               and (other := re.match(r',\s*([A-Z]{2})\b', (title or '')[m.end():]))
                               and other.group(1) != state)
                      and not (name.lower() in LANDFORM_TOWNS and _ends_a_name(title or '', m.start()))
-                     and not (name.lower() in WORD_TOWNS and _in_a_name(title or '', m.start(), m.end()))]
+                     and not (name.lower() in WORD_TOWNS and _in_a_name(title or '', m.start(), m.end()))
+                     and not (name.lower() in PRAISE_TOWNS and _praise(title or '', m.start(), m.end()))]
             if spans:
                 state = row['state'] if isinstance(row['state'], str) else None
                 found.update(((row['locality'], state, row['country']), s) for s in spans)
