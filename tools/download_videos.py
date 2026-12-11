@@ -102,8 +102,10 @@ def present(folders):
 def unseen(folders, before):
     """The folders whose videos cannot be seen now, with why: under /media on a drive that is not mounted, not
     readable, or holding less than half the videos it held at the last look (2026-11-16: crowd-tue-5 dropped off for
-    a while, its 38k videos looked missing and 29 were downloaded again onto crowd-tue-3). Also returns how many videos
-    each folder holds now, for the next look."""
+    a while, its 38k videos looked missing and 29 were downloaded again onto crowd-tue-3). Only drives can drop off:
+    a folder elsewhere, such as main.py's working folder on the system disk (it copies videos there and deletes them),
+    may shrink (2026-12-09: 1259 -> 24 there stopped all downloads for two days). Also returns how many videos each
+    folder holds now, for the next look."""
     gone, now = [], {}
     for d in dict.fromkeys(folders):
         if not mounted(d):
@@ -114,15 +116,21 @@ def unseen(folders, before):
         except OSError as e:
             gone.append((d, f'not readable ({e.strerror})'))
             continue
-        if before.get(d, 0) >= 100 and now[d] < before[d] / 2:
+        if on_drive(d) and before.get(d, 0) >= 100 and now[d] < before[d] / 2:
             gone.append((d, f'{now[d]} videos, {before[d]} at the last look'))
     return gone, now
+
+
+def on_drive(folder):
+    """True for a folder under /media, on a drive that may drop off."""
+    parts = os.path.abspath(folder).split(os.sep)
+    return len(parts) > 3 and parts[1] == 'media'
 
 
 def mounted(folder):
     """False for a folder under /media whose drive is not mounted (it would fill the system disk instead)."""
     parts = os.path.abspath(folder).split(os.sep)
-    return not (len(parts) > 3 and parts[1] == 'media') or os.path.ismount(os.sep.join(parts[:4]))
+    return not on_drive(folder) or os.path.ismount(os.sep.join(parts[:4]))
 
 
 def usage(folder):
