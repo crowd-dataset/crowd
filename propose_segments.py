@@ -14857,7 +14857,11 @@ function useChannelPlace(a) {
   const row = (clickedRow && document.contains(clickedRow) && clickedRow) || keyRow();
   const video = row ? row.dataset.video : ytReady && playingVideo();
   const boxes = [...document.querySelectorAll(`.locbox[data-video="${video}"]`)];
-  const box = (row && boxes.find(b => b.dataset.entry === row.dataset.entry)) || boxes[0];
+  // with no segment picked (none clicked, the video playing outside its segments): its group with no locality yet,
+  // not the first group, which had it already (4TLHzgq37yY at 0:08, its second group's segment from 1:17; user,
+  // 2026-12-11: "does not assign the locality")
+  const box = (row && boxes.find(b => b.dataset.entry === row.dataset.entry))
+    || boxes.find(b => !b.querySelector('.loc-name').value.trim()) || boxes[0];
   if (!box) { alert(video ? `${video}: its locality cannot change any more` : 'Play or click a video first'); return; }
   choose(box.querySelector('.loc-name'), JSON.parse(a.dataset.loc));
   box.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
