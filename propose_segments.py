@@ -13208,6 +13208,14 @@ def process_channel(url, country, out_dir, pause_s=15, limit=None, download=True
             if (path := WALKWAY_TITLE.search(title_text(meta['title']))):
                 vt, vehicle_note = 4, (f'{VEHICLE_TYPES[4]}: the title names a {path[0].lower()} and the camera '
                                        f'rolls side to side as on a bicycle ({roll:.1f} degrees)')
+            # ... or a ride: a two-wheeler where those are motorbikes, else a bicycle ("RIDING FROM YOS SUDARSO TO
+            # TEUKU UMAR STREET" of wahyusidori, a car channel: qLDQDhbkkW8, tVSRtJLddyI; user, 2026-12-11: "two-
+            # wheeler videos"). Of 128 approved ride titles naming no vehicle or drive the 5 rolling so were 3
+            # two-wheelers (Indonesia), a bicycle (Vancouver) and an e-scooter, no car
+            elif RIDE_WORD.search(title_text(meta['title'])):
+                vt = 3 if MOTOR_SCOOTER.search(country or '') else 4
+                vehicle_note = (f'{VEHICLE_TYPES[vt]}: a ride in the title and the camera rolls side to side '
+                                f'({roll:.1f} degrees): check the vehicle')
             else:
                 vehicle_note += (f'; the camera rolls side to side as on a bicycle ({roll:.1f} degrees): check the '
                                  'vehicle')
