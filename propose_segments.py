@@ -14946,7 +14946,27 @@ async function showMap(box, isNew) {
   const res = await fetch('where?' + q);
   const out = await res.json();
   if (box.dataset.mapTicket !== ticket) return;
-  if (!res.ok) { map.textContent = '⚠ ' + out.error; return; }
+  if (!res.ok) {
+    // not found: its coordinates pasted pin it there, and the map is drawn at them to drag the marker (user,
+    // 2026-12-10: "could not find Shmelenki, Russia on the map" left no way to enter them, WSSfBdXdh-4)
+    map.innerHTML = '<span class="where"></span> <input class="paste-at" size="30" ' +
+      'placeholder="paste its lat, lon from Google Maps" title="as Google Maps copies them: 52.36760, 4.90410; ' +
+      '52°22&#39;03.4&quot;N 4°54&#39;14.8&quot;E; or a Google Maps link">';
+    map.querySelector('.where').textContent = `⚠ ${out.error}: paste its coordinates`;
+    const paste = map.querySelector('.paste-at');
+    const pin = async () => {
+      const at = parseLatLon(paste.value);
+      if (!at) { paste.classList.add('bad'); paste.title = 'not a lat, lon: e.g. 52.36760, 4.90410'; return; }
+      const r = await fetch('at', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ video: box.dataset.video, entry: +box.dataset.entry, ...at }) });
+      if (!r.ok) { alert((await r.json()).error); return; }
+      refreshRoute(box.dataset.video);
+      showMap(box, true);  // now at the pasted place (where gives the pinned one first)
+    };
+    paste.addEventListener('paste', () => setTimeout(pin));  // the pasted text is in the box after the event
+    paste.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); pin(); } });
+    return;
+  }
   map.innerHTML = '<span class="where"></span> <input class="paste-at" size="30" ' +
     'placeholder="or paste lat, lon from Google Maps" title="as Google Maps copies them: 52.36760, 4.90410; ' +
     '52°22&#39;03.4&quot;N 4°54&#39;14.8&quot;E; or a Google Maps link"><div class="leafmap"></div>';
