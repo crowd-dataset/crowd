@@ -13525,6 +13525,9 @@ def process_channel(url, country, out_dir, pause_s=15, limit=None, download=True
     several = {}  # the towns a title names, of a video left to set by hand for that: split_chapters tries chapters
     split_chapters(new)
     unlocated = {p['video'] for p in new if len(p.get('entries') or []) == 1 and not p['entries'][0].get('locality')}
+    near_home = df['country'] == country  # (home's country and abroad within its reach, not the far trips)
+    if home:
+        near_home |= np.array([_km(home[3], home[4], lat, lon) <= ABROAD_KM for lat, lon in zip(df['lat'], df['lon'])])
     # a named place ("Sun Rise at Al Khan Beach") is in some town: look it up on OpenStreetMap
     for p in new:
         for e in p.get('entries', []):
@@ -13536,8 +13539,20 @@ def process_channel(url, country, out_dir, pause_s=15, limit=None, download=True
             # from one to the other) decide nothing
             in_title = {}
             reach = in_reach | df['country'].isin(title_countries(p['title']))
-            for loc, phrase in title_places(p['title'], df[reach], home):
-                in_title.setdefault(tuple(loc), phrase)
+            # first in the country of a big city the title names (title_reach), when it names no town near home,
+            # however far: "Driving from Maehama to Yokohama via the Bayshore Route" from a channel of Côte d'Ivoire is
+            # in Japan, not at a "Bayshore" in Lagos, and the pull of home kept Yokohama out even with Japan filmed
+            # before (b93fTedS8sY; user, 2026-12-11). Of reviewed videos located here none it would look so for was
+            # approved elsewhere; 6 offered elsewhere were approved there (Shanghai 3, Tokyo, London 2)
+            # (not when it names a country: that is looked in already, with the rest of reach)
+            wider = None if title_countries(p['title']) else \
+                title_reach(df, near_home, p['title']) & ~near_home & (df['country'] != country)
+            first = [(df[wider], None)] if wider is not None and wider.any() else []
+            for there, near in first + [(df[reach], home)]:
+                for loc, phrase in title_places(p['title'], there, near):
+                    in_title.setdefault(tuple(loc), phrase)
+                if in_title:
+                    break
             # a town the channel has filmed before named in the title is that one, not a namesake elsewhere, and
             # it is there when nothing else was found (dBjf_7dERHY: g4shf has 3 videos in Lancaster, England; user,
             # 2026-11-27). Of 4,591 reviewed titles naming exactly one such town, 4,426 were approved there
