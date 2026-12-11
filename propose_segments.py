@@ -8868,13 +8868,23 @@ def place_localities(phrases, df, home=None, seat=False, lead=False):
     # 2026-12-01), the same name written with and without accents one region; a former town ("historic" since 2025,
     # as _osm_place) counts. Not a province named after a drive's places: "Từ Cầu Mỏ Cày 3 Đến Tân Thành Bình, Vĩnh
     # Long" is in the province of Vĩnh Long, which has taken in Bến Tre and Trà Vinh since 2025 (uGGGSXW--bE)
-    seat_land = only or {code for code, c in countries.items() if seat and code == 'VN' and home and c == home[2]}
+    # ... or in the channel's home country when the text calls it a town (seat) anywhere: "Maweni Hospital to Kigoma
+    # Town Center" of a channel in Dar es Salaam named only the Kigoma Region (OAKd4AxLhKM; user, 2026-12-11)
+    # ... the seat looked for nearest home, else anywhere in the country, nearest home: near Dar es Salaam, 1,089 km
+    # from Kigoma, "Kigoma" was a street of Dar es Salaam, and "Kigoma Town Center to Kigoma Bus Terminal - ... |
+    # Tanzania" got no locality (cp79wkToLDA; user, 2026-12-11: "town in title"). Of 851 reviewed titles naming a
+    # region this changes 7: 6 to the town approved (Arusha, Dodoma, Mexico City 3, Québec City), 1 to Zaghouan for the
+    # mapping's Zaghwan
+    seat_land = only or {code for code, c in countries.items() if seat and home and c == home[2]}
     for phrase in regions if len({_name_key(r) for r in regions}) == 1 and seat_land and not found and not spelt \
             and not towns else ():
         hit = _osm_place(phrase, codes, (home[3], home[4]) if home else None)
+        if home and not (hit and hit[0] and _name_key(hit[0]) == _name_key(phrase)):
+            hit = _osm_place(phrase, codes, None, None, home[3:5]) or hit
         if (hit and hit[0] and _name_key(hit[0]) == _name_key(phrase) and hit[7] in ('city', 'town', 'historic')
-                # (in the province named, which usable takes for another region: "Phú Thọ Province" is not "Phú Thọ")
-                and (usable(hit) or hit[2] == 'VN' and _name_key(hit[1] or '').startswith(_name_key(phrase)))
+                # (in the province named, which usable takes for another region: "Phú Thọ Province" is not "Phú Thọ",
+                # "Kigoma Region" not "Kigoma")
+                and (usable(hit) or _name_key(hit[1] or '').startswith(_name_key(phrase)))
                 and hit[2] in seat_land
                 and (loc := _hit_locality(hit, df, countries, named=True))):
             yield loc, phrase
