@@ -6616,7 +6616,8 @@ def title_countries(title):
     # "Rio Piedra, San Juan, P.R.", "Ponce, PR": Puerto Rico by its postal abbreviation
     pr = ['Puerto Rico'] if re.search(r'\bP\.\s?R\.|,\s*PR\b', title or '') else []
     # a country's name before a US state is a town of that name: "Lebanon, Pennsylvania", "Peru, Indiana"
-    title = re.sub(rf"\b[A-Z][\w'’ ]*?\s*,\s*(?:{states}|[A-Z]{{2}})\b", ' ', title or '', flags=re.I)
+    # (not before "UK": "Gibraltar, UK | Punta de Europa", 0mG3wGopV_k; user, 2026-12-11)
+    title = re.sub(rf"\b[A-Z][\w'’ ]*?\s*,\s*(?:{states}|(?!UK\b)[A-Z]{{2}})\b", ' ', title or '', flags=re.I)
     # ... and without the comma before a state's code: "Panama City Beach FL" (9F47RLjPHdM; user, 2026-10-13)
     codes = '|'.join(sorted(set(add_video.US_STATE_CODES.values())))
     title = re.sub(rf"\b(?:[A-Z][\w'’.]*\s+){{1,4}}(?:{codes})\b", ' ', title)
@@ -13378,6 +13379,15 @@ def process_channel(url, country, out_dir, pause_s=15, limit=None, download=True
             if not found:
                 found = description_locality(metas.get(p['video'], {}).get('description'),
                                              df[in_reach & df['country'].isin(named)] if at_home else df[in_reach],
+                                             boilerplate)
+                if found:
+                    p['note'] = f"{p['note']}; locality {found[0]} from the description".lstrip('; ')
+            # ... or, in a title naming no country, a town its description writes with the one US state it names:
+            # "Driving Around Hollywood" from a travel channel of Côte d'Ivoire, "Hollywood is a neighborhood ... of
+            # Los Angeles, California" (6C9iGFdj78U; user, 2026-12-11: "LA"), not Hollywood, FL
+            desc = metas.get(p['video'], {}).get('description')
+            if not found and not named and len(st := title_states(desc)) == 1:
+                found = description_locality(desc, df[(df['country'] == 'United States') & df['state'].isin(st)],
                                              boilerplate)
                 if found:
                     p['note'] = f"{p['note']}; locality {found[0]} from the description".lstrip('; ')
