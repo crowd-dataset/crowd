@@ -12476,17 +12476,14 @@ def locate_now(p, df, home, sig_path=None, meta=None, boilerplate=frozenset()):
         # a drive whose ends are no towns, in the town named after its route: "Bike Ride Muxton To Wellington
         # Market, Telford in 4K" is Telford, not Wellington, NZ from a label on the screen (mclOq7VOmRA; user,
         # 2026-12-07: "Telford in title")
-        elif (area := ROUTE_AREA.search(title)) and not title_states(area.group(1)) \
-                and area.group(1).lower() not in add_video.US_STATE_CODES \
-                and not title_countries(area.group(1)) and (loc := _title_locality(area.group(1), df)):
-            e['locality'], e['guessed'] = list(loc), True
-            p['note'] = f"{p['note']}; locality {loc[0]}: the title's route is in it".lstrip('; ')
         # ... or in the town named before it, when its ends were not found: "Cycling in Cape Town from Mowbray to UCT"
-        # (qTCiYxaRU4o; user, 2026-12-11: "Cape Town in title"). A town of the mapping only: "Driving in Goa from
-        # Chapora to Arambol" (a state) goes through five villages
-        elif (area := AREA_FIRST.search(title)) and not all(w.lower() in NOT_PLACE for w in area.group(1).split()) \
-                and not title_states(area.group(1)) and area.group(1).lower() not in add_video.US_STATE_CODES \
-                and not title_countries(area.group(1)) and (loc := _title_locality(area.group(1), df)):
+        # (AREA_FIRST; qTCiYxaRU4o; user, 2026-12-11: "Cape Town in title"). A town of the mapping only: "Driving in
+        # Goa from Chapora to Arambol" (a state) goes through five villages
+        elif loc := next((loc for r in (ROUTE_AREA, AREA_FIRST) if (area := r.search(title))
+                          and not all(w.lower() in NOT_PLACE for w in area.group(1).split())
+                          and not title_states(area.group(1)) and area.group(1).lower() not in add_video.US_STATE_CODES
+                          and not title_countries(area.group(1))
+                          and (loc := _title_locality(area.group(1), df))), None):
             e['locality'], e['guessed'] = list(loc), True
             p['note'] = f"{p['note']}; locality {loc[0]}: the title's route is in it".lstrip('; ')
     es = p.get('entries') or []
