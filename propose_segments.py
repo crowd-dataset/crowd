@@ -10463,7 +10463,9 @@ def multi_city(meta, df, home=None):
     if (loc := _title_locality(title, df)) and (role := title_role(title, loc)):
         return f"a drive {'to' if role == 'end' else 'away from'} {loc[0]}"
     # with the title's: "Pacific Coast in Los Angeles" whose chapters reach Malibu (5Du7Q0t-8Ns)
-    named = {tuple(x) for _, _, x in chapter_localities(video_chapters(meta), df)}
+    # (a stretch of no locality, an open road chapter, is None: injamaica's single-city batches crashed on it from
+    # 2026-12-11, three videos each, on lin4080)
+    named = {tuple(x) for _, _, x in chapter_localities(video_chapters(meta), df) if x}
     named |= {tuple(loc)} if loc else set()
     if len(named) >= 2:
         return f'its chapters name {len(named)} localities ({", ".join(sorted(n[0] for n in named))})'
