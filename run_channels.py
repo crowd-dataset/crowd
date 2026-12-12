@@ -74,6 +74,16 @@ def log(msg):
     print(f'{time.strftime("%H:%M")} {msg}', flush=True)
 
 
+def rest(left):
+    """Waits out this machine's rest from YouTube (ps.rest_machine), a line every 30 min (the pages call a log
+    silent for an hour stalled)."""
+    end = time.time() + left
+    while (left := end - time.time()) > 0:
+        log(f'YouTube asks to sign in: this machine rests from YouTube until '
+            f'{time.strftime("%H:%M", time.localtime(end))} (all its workers; a fresh cookies.txt helps)')
+        time.sleep(min(left, 30 * 60))
+
+
 PROCESSED_BY = {}  # channel url -> column E (Processed by), as last read
 
 
@@ -669,6 +679,9 @@ def main():
                 time.sleep(20)
             log('resumed from the pipeline page: continuing')
             continue  # the hotspot and PAUSE again first
+        if rest_left := ps.machine_rest_left():  # YouTube refused this machine: all its workers rest
+            rest(rest_left)
+            continue
         if os.path.exists(NEXT_ARGS):  # new options for this machine, from its next batch on
             with open(NEXT_ARGS) as f:
                 argv = [sys.argv[0]] + json.load(f)
@@ -786,9 +799,9 @@ def main():
             # a bug, not a finished channel: keep it in progress and wait for a fix
             log('propose_segments.py crashed (see above): waiting 15 min, the channel stays in progress')
             time.sleep(BLOCKED_WAIT_S)
-        elif 'asks to sign in' in out:
-            log('YouTube asks to sign in: waiting 15 min (a fresh cookies.txt helps)')
-            time.sleep(BLOCKED_WAIT_S)
+        elif 'asks to sign in' in out or ('three videos in a row could not be analysed' in out
+                                          and ('not a bot' in out or ps.RATE_LIMIT.search(out))):
+            rest(ps.rest_machine('asks to sign in'))
         elif 'three videos in a row could not be analysed' in out:
             log('three videos in a row failed (YouTube blocking or no connection?): waiting 15 min')
             time.sleep(BLOCKED_WAIT_S)
