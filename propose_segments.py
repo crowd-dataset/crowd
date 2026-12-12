@@ -2475,6 +2475,24 @@ def dusk_colours(path):
     return np.array(sat), np.array(lamps)
 
 
+def series_vehicle(title, plan, vid=None):
+    """(vehicle type, opening word, how many) of a channel's titles opening with the title's first word, when at least
+    SERIES_VEHICLE_MIN reviewed ones (footage approved) do and all had one vehicle type, else None: wahyusidori's
+    "RIDING FROM ..." are on a two-wheeler, its others in a car (aGfC4gtUNok; user, 2026-12-12: "you can see part of
+    motorcycle in the video"). Of reviewed videos it would set so, leaving each out, 14 of 14 were right (also a bus
+    channel's "SBS Transit Bus Service ...", an e-scooter's "Making a Difference on Strike Day ...")."""
+    def head(t):
+        return w[0].lower() if (w := re.findall(r'[^\W\d_]+', t or '')) else None
+    word = head(title)
+    types = [q['vehicle_type'] for v, q in plan.items() if v != vid and q.get('vehicle_type') is not None
+             and head(q.get('title')) == word
+             and any(s.get('decision') == 'approve' for e in q.get('entries') or [] for s in e['segments'])]
+    return (types[0], word, len(types)) if word and len(types) >= SERIES_VEHICLE_MIN and len(set(types)) == 1 else None
+
+
+SERIES_VEHICLE_MIN = 3
+
+
 def channel_vehicle_type(channel_id, df=None):
     """Most common vehicle type among the channel's videos already in the mapping, or None."""
     if not channel_id:
@@ -13300,6 +13318,9 @@ def process_channel(url, country, out_dir, pause_s=15, limit=None, download=True
             vehicle_note += '; "bike" in the title: its two-wheeler'
         elif title_vt is not None:
             vt, vehicle_note = title_vt, f'vehicle from the title ({VEHICLE_TYPES[title_vt]})'
+        elif (series := series_vehicle(meta['title'], plan, vid)) and series[0] != vt:
+            vt, vehicle_note = series[0], (f'vehicle from the channel\'s titles opening "{series[1]}" ({series[2]} '
+                                           f'reviewed, all {VEHICLE_TYPES[series[0]]})')
         elif vt in NON_MOTOR and DRIVE_TITLE.search(title_text(meta['title'])):
             vt, vehicle_note = 0, f'vehicle from the title (a drive; the channel mostly: {VEHICLE_TYPES[vt]})'
         elif not DRIVE_TITLE.search(title_text(meta['title'])) \
