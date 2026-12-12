@@ -10602,9 +10602,13 @@ def route_localities(title, df, home=None, max_km=None, map_path=None, via_names
     # between 2 towns in title")
     # ... when the place found is the one the title names (else another place, Bangora for Palini, Běleč for Bzová):
     # of 25 reviewed such ends with footage approved, 15 were approved there (5 of them Xiropotamo's, as above)
+    # ... also written in another script: "Ступино -Тарасково" ends at Taraskovo (80XSXt8DBA4, photoplaneta; user,
+    # 2026-12-12: "drive between 2 towns"). Of 115 reviewed drives with ends so written this adds the end to 6, takes
+    # nothing away
     for i, (hit, loc) in enumerate(((a, start), (b, end))):
-        if hit and loc and not own_ends[i] and named_ends[i] and _name_key(loc[0]) == _name_key(
-                named_ends[i].split(',')[0]) and not _urban(*hit[4:6]):
+        if hit and loc and not own_ends[i] and named_ends[i] and (
+                _name_key(loc[0]) == _name_key(named_ends[i].split(',')[0])
+                or _same_name(loc[0], named_ends[i].split(',')[0])) and not _urban(*hit[4:6]):
             own_ends[i] = tuple(hit[4:6])
     out, stops, town = [], [], start
     owns = [(own, loc) for own, loc in zip(own_ends, (start, end)) if own]
