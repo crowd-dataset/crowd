@@ -51,6 +51,8 @@ T = r'^(\d\d):(\d\d) '
 NEXT = re.compile(T + r'(?:row (\d+) )?(?:(?:new uploads|videos) of )?(https?://\S+) \(([^)]*)\): next')
 ANALYSING = re.compile(T + r'\s*\[(\d+)/(\d+)\] analysing (\S+) ?(.*)')
 BATCH = re.compile(T + r'\s*(\d+) videos added or re-analysed: (\d+) proposed, (\d+) excluded')
+# the machine rests from YouTube after a refusal (ps.rest_machine; run_channels.rest writes it every 30 min)
+RESTING = re.compile(r'rests from YouTube until (\d\d:\d\d)')
 
 
 def parse_log(lines, mtime, now):
@@ -98,6 +100,8 @@ def parse_log(lines, mtime, now):
         out['state'] = 'idle'
     elif out['log_age'] > max(STUCK_MIN * 60, (long or 0) * 60 * rc.SILENT_SHARE):  # as run_channels allows
         out['state'] = 'stalled'
+    elif m := RESTING.search(tail):  # waits on purpose, the whole machine: no cookies asked for, no alert
+        out.update(state='resting', rest_until=m[1])
     elif out['problems'] and (last_progress is None or (out['problems'][-1]['at'] or 0) > last_progress):
         out['state'] = 'blocked'
     for p in out['problems']:
@@ -241,14 +245,17 @@ def check_cookies_due():
 
 def cookies_needed(workers, downloads):
     """[{host, account, how, why}] of the machines YouTube asks to sign in now: a worker blocked by the sign-in
-    check (it waits for a fresh cookies.txt), the downloader paused and nothing downloaded for 2 h (its Chrome login),
-    and any machine whose cookies file is signed out (check_signed)."""
+    check (it waits for a fresh cookies.txt) unless its machine's file is signed in (YouTube refuses the account or
+    address then: new cookies would not help, mini 2026-12-12; a resting worker is not blocked), the downloader paused
+    and nothing downloaded for 2 h (its Chrome login), and any machine whose cookies file is signed out
+    (check_signed)."""
     accounts = load_accounts()
 
     # machine: why it needs cookies; one warning a machine, its workers share its cookies (user, 2026-11-28)
     whys = {}
     for w in workers:
-        if w.get('state') == 'blocked' and w['problems'] and SIGN_IN.search(w['problems'][-1]['text']):
+        if w.get('state') == 'blocked' and w['problems'] and SIGN_IN.search(w['problems'][-1]['text']) \
+                and signed.get(sw.place(w['host'])[0], (0, None))[1] != 'in':
             whys.setdefault(sw.place(w['host'])[0], []).append(f"YouTube asks {w['host']} to sign in")
     last = max((r['t'] for r in downloads.get('recent', [])), default=downloads.get('started', time.time()))
     if str(downloads.get('state', '')).startswith('paused') and time.time() - last > 2 * 3600:
@@ -444,7 +451,7 @@ h2{font-size:12px;text-transform:uppercase;letter-spacing:.05em;color:var(--mute
 .head{display:flex;justify-content:space-between;align-items:baseline;gap:8px}.head h3{margin:0;font-size:16px}
 .st{font-size:12px;font-weight:600;border-radius:6px;padding:1px 8px;background:var(--track)}
 .st.working{color:var(--ok)}.st.idle{color:var(--muted)}
-.st.blocked,.st.stalled{color:var(--warn)}.st.paused{color:var(--link)}.st.offline,.st.stopped{color:var(--bad)}
+.st.blocked,.st.stalled{color:var(--warn)}.st.paused,.st.resting{color:var(--link)}.st.offline,.st.stopped{color:var(--bad)}
 .btns{display:flex;gap:6px;align-items:center;flex-wrap:wrap;justify-content:flex-end}.btns form{margin:0}
 .btns button{font:12px system-ui,sans-serif;padding:1px 8px;border:1px solid var(--line);border-radius:6px;
  background:var(--card);color:var(--fg);cursor:pointer}.btns button:hover{border-color:var(--link)}
@@ -554,7 +561,8 @@ function goPort(p) {
   Pause</button></form>{% endif %}{% if w.button != 'stop' %}<form method="post" action="worker/{{ w.host }}/stop"
   onsubmit="return confirm('Stop {{ w.host }} now? Its running batch ends at once (it goes on with Resume).')">
   <button title="end the running batch at once, then wait">⏹ Stop</button></form>{% endif %}{% endif %}
-  <span class="st {{ w.state }}">{{ w.state }}</span></span></div>
+  <span class="st {{ w.state }}">{{ w.state }}{% if w.state == 'resting' %} until {{ w.rest_until }}{% endif %}</span>
+  </span></div>
  <div class="muted small">{{ w.role }}</div>
  {% if w.button %}<div class="small" style="color:var(--link)">{{ 'stopped' if w.button == 'stop' else
   'paused (after its running batch)' }} from this page: Resume to go on</div>{% endif %}
@@ -906,6 +914,13 @@ def _check_cookies():
     assert [x['host'] for x in c] == ['lin5080'] and 'signed out' in c[0]['why'], c
     signed.clear()
     assert cookies_needed([dict(w, problems=[dict(text='quota exceeded')], host='x')], {}) == []
+    signed['mini'] = (time.time(), 'in')  # signed in: YouTube refuses the account, new cookies would not help
+    assert cookies_needed([dict(w, host='mini')], {}) == []
+    signed.clear()
+    r = parse_log(['14:22   [31/219] analysing a x', '14:24 YouTube asks to sign in: this machine rests from YouTube '
+                   'until 15:24 (all its workers; a fresh cookies.txt helps)'], 1_000_000.0, 1_000_000.0)
+    assert r['state'] == 'resting' and r['rest_until'] == '15:24', r
+    assert cookies_needed([dict(r, host='mini')], {}) == []
 
 
 def _check_paces():
