@@ -9956,7 +9956,11 @@ def _region_and_country_keys():
             | {_name_key(sub.name) for sub in pycountry.subdivisions if not town_subdivision(sub)})
 
 
-_DASH_WORD = r"[A-ZÀ-ÞŁŚŻŹĆŃČŘŠŽĚŮ][a-zà-ÿąćęłńóśźżčďěňřšťůž'’-]+"
+# (Cyrillic too: "Томилино - Шмелёнки", photoplaneta's drives along a road town by town, nXVNmPaDs5w; user, 2026-12-11:
+# "drive between 2 towns in title. many other videos in this channel are the same"). Of photoplaneta's reviewed such
+# titles 10 were approved in both towns and 16 at one end; about 8 approved almost whole in one town are split now
+# (user, 2026-12-12: push it)
+_DASH_WORD = r"[A-ZÀ-ÞŁŚŻŹĆŃČŘŠŽĚŮА-ЯЁЂЃЄЅІЇЈЉЊЋЌЎЏҐ][a-zà-ÿąćęłńóśźżčďěňřšťůžа-яёђѓєѕіїјљњћќўџґ'’-]+"
 # (the picture's size between: "Bucuresti - Mihailesti 4K Drive Via Noua Autostrada A0", G6DHLdr6Ssk; user,
 # 2026-11-05)
 DASH_DRIVE = re.compile(rf"\s*({_DASH_WORD}(?: {_DASH_WORD}){{0,2}})\s+[-–—]\s+({_DASH_WORD}(?: {_DASH_WORD}){{0,2}})"
