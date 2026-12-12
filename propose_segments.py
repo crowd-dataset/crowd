@@ -125,7 +125,9 @@ ONE_PLACE = {**PARAMS, 'quiet_min_s': float('inf')}  # no rural or highway check
 VIDEO_SIDEWAYS_SHARE = 0.5   # sideways in more than this share of all moving frames: the video is excluded
 
 
-# pytubefix downloads now fail YouTube's PoToken check; a current yt-dlp (with node installed) does not
+# pytubefix downloads now fail YouTube's PoToken check; a current yt-dlp (with node installed) does not. Checked again
+# 2026-12-12 with pytubefix 11.4: its ANDROID_VR client lists 720p, but the address serves only the first bytes (403
+# after, its own download too); WEB, MWEB, TV fail on YouTube's player, IOS and WEB_EMBED give nothing
 YT_DLP = os.environ.get('YT_DLP', 'yt-dlp')
 
 
@@ -143,21 +145,55 @@ class BotCheck(RuntimeError):
 RATE_LIMIT = re.compile(r"try again later|isnt-available-try-again|rate-limited", re.I)
 
 
-def _yt_dlp(*args, timeout=None, helpers=True):
+def _yt_dlp(*args, timeout=None, helpers=True, unlogged=True):
     """yt-dlp's output; RuntimeError (BotCheck when YouTube asks to sign in) when it fails. timeout (s): stopped
     after that, with the ffmpeg it runs: a clip (--download-sections) goes through ffmpeg, which can wait on a
     stalled connection for ever (psNzTW-NFho on wsl5090b, 2026-10-26: run_channels.py stopped the silent batch
-    every 45 min, five times, and the stalled downloads stayed behind). helpers: when YouTube asks this machine to
-    sign in, the call runs on another (HELPERS) with that machine's own cookies (_yt_dlp_elsewhere)."""
-    if helpers and asked_here():  # straight to a helper: asking YouTube again here only prolongs its check
-        return _yt_dlp_elsewhere(args, timeout, BotCheck('YouTube asked this machine to sign in'))
+    every 45 min, five times, and the stalled downloads stayed behind). When YouTube refuses this machine's login
+    (sign in, rate limit, or no format for it), the call is made again here without the login (_yt_dlp_unlogged);
+    helpers: when that is refused too, it runs on another machine (HELPERS) with that machine's own cookies
+    (_yt_dlp_elsewhere). unlogged=False: not without the login (a stream address for ffmpeg: one asked for without a
+    login comes from YouTube's TV client and refuses ffmpeg, 403, where yt-dlp's own download reads it)."""
+    if not asked_here():  # (asking YouTube again with a login it asked about only prolongs its check)
+        try:
+            return _yt_dlp_here(*args, timeout=timeout)
+        except BotCheck:
+            _here_asked[0] = time.time()
+        except RuntimeError as e:  # a rate-limited login is offered no format at all (lin4080, wsl5090d, 2026-12-11)
+            if not (_login() and NO_FORMAT.search(str(e))) or not unlogged:
+                raise
+    if not unlogged:
+        raise BotCheck('YouTube asked this machine to sign in')
     try:
-        return _yt_dlp_here(*args, timeout=timeout)
+        return _yt_dlp_unlogged(args, timeout)
     except BotCheck as e:
-        _here_asked[0] = time.time()
         if not helpers:
             raise
         return _yt_dlp_elsewhere(args, timeout, e)
+
+
+# YouTube limits a login, not the machine's address: on 2026-12-12 lin5080's two logins were refused ("rate-limited",
+# "not a bot") while the same videos came without any from lin5080, wsl5090 and lin4080 (not mini: its address is
+# asked too). Without a login is tried after a refusal, and rests this long when YouTube asks it as well
+UNLOGGED_REST_S = 900
+_unlogged_asked = [0.0]
+NO_FORMAT = re.compile(r'Requested format is not available')
+
+
+def _login():
+    """Whether this machine's yt-dlp calls carry a login (YT_DLP_COOKIES)."""
+    return bool(os.environ.get('YT_DLP_COOKIES'))
+
+
+def _yt_dlp_unlogged(args, timeout):
+    """_yt_dlp_here's call without the login; BotCheck when YouTube asks for one here too, or did lately."""
+    if time.time() - _unlogged_asked[0] < UNLOGGED_REST_S:
+        raise BotCheck('YouTube asked this machine to sign in, with its login and without')
+    try:
+        return _yt_dlp_here(*args, timeout=timeout, login=False)
+    except BotCheck:
+        _unlogged_asked[0] = time.time()
+        raise
 
 
 _here_asked = [0.0]  # when YouTube last asked this machine to sign in
@@ -173,10 +209,10 @@ def _me():
     return HELPER_NAMES.get(socket.gethostname())
 
 
-def _yt_dlp_here(*args, timeout=None):
+def _yt_dlp_here(*args, timeout=None, login=True):
     # opt-in for when YouTube asks to sign in: YT_DLP_COOKIES=chrome (or firefox, ...) uses that browser's login,
-    # or a path to a cookies.txt exported from a logged-in browser
-    jar = os.environ.get('YT_DLP_COOKIES')
+    # or a path to a cookies.txt exported from a logged-in browser; login=False: without it
+    jar = os.environ.get('YT_DLP_COOKIES') if login else None
     cookies = (['--cookies', jar] if os.path.isfile(jar) else ['--cookies-from-browser', jar]) if jar else []
     # yt-dlp solves YouTube's JavaScript challenge only with a JS runtime and uses just deno unless told,
     # so offer node: without it YouTube hands out thumbnails instead of the video
@@ -4120,7 +4156,7 @@ def _stream(video_id):
         if asked_here():
             raise BotCheck('YouTube asked this machine to sign in')
         got = _stream_ask(video_id)
-    except BotCheck:  # the 720p copy through a helper, read as a file
+    except BotCheck:  # the 720p copy, downloaded here without the login or through a helper, read as a file
         got = (_stream_file(video_id), '')
     _STREAMS[video_id] = (time.time(), got)
     return _STREAMS[video_id][1]
@@ -4130,9 +4166,9 @@ _STREAM_FILES = {}  # video id: folder of _stream_file's copy, deleted by hd_don
 
 
 def _stream_file(video_id):
-    """The whole 720p video fetched through a helper (_yt_dlp_elsewhere), for the steps that read the stream when
-    YouTube asks this machine to sign in: a helper's stream address works only from the helper (its IP address is in
-    it). BotCheck when no helper can."""
+    """The whole 720p video, for the steps that read the stream when YouTube asks this machine to sign in: fetched
+    here without the login (_yt_dlp_unlogged), else through a helper (_yt_dlp_elsewhere: a helper's stream address
+    works only from the helper, its IP address is in it). BotCheck when none can."""
     if (path := hd_file(video_id, None)):
         return path
     if video_id not in _STREAM_FILES:  # (setdefault made a new empty folder on every call)
@@ -4143,12 +4179,15 @@ def _stream_file(video_id):
     return next(os.path.join(d, n) for n in os.listdir(d) if n.startswith('v.'))
 
 
+STREAM_FORMAT = ('bv*[height<=720][ext=mp4][protocol=https]/bv*[height<=720][protocol=https]/'
+                 'bv*[height<=720][ext=mp4]/bv*[height<=720]')
+
+
 def _stream_ask(video_id):
     # an https stream first: ffmpeg seeks an HLS playlist slowly, past its timeout (lin5080 got only format 609 for
     # Ejsknub-vjQ on 2026-11-13, an hour after mini and the workers got https ones); here only (helpers=False): a
     # stream address from a helper works only from the helper
-    m = json.loads(_yt_dlp('-j', '-f', 'bv*[height<=720][ext=mp4][protocol=https]/bv*[height<=720][protocol=https]/'
-                                       'bv*[height<=720][ext=mp4]/bv*[height<=720]', _url(video_id), helpers=False))
+    m = json.loads(_yt_dlp('-j', '-f', STREAM_FORMAT, _url(video_id), helpers=False, unlogged=False))
     return m['url'], ''.join(f'{k}: {v}\r\n' for k, v in (m.get('http_headers') or {}).items())
 
 
