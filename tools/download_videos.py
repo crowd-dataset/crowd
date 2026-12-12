@@ -101,23 +101,27 @@ def present(folders):
 
 def unseen(folders, before):
     """The folders whose videos cannot be seen now, with why: under /media on a drive that is not mounted, not
-    readable, or holding less than half the videos it held at the last look (2026-11-16: crowd-tue-5 dropped off for
-    a while, its 38k videos looked missing and 29 were downloaded again onto crowd-tue-3). Only drives can drop off:
-    a folder elsewhere, such as main.py's working folder on the system disk (it copies videos there and deletes them),
-    may shrink (2026-12-09: 1259 -> 24 there stopped all downloads for two days). Also returns how many videos each
-    folder holds now, for the next look."""
+    readable, or where more than half the videos it held at the last look are now in none of the folders (2026-11-16:
+    crowd-tue-5 dropped off for a while, its 38k videos looked missing and 29 were downloaded again onto crowd-tue-3).
+    Videos moved to another of the folders count as there (user, 2026-12-12: 888 moved from crowd-tue-3 to TraffCOCO
+    stopped all downloads overnight). Only drives can drop off: a folder elsewhere, such as main.py's working folder
+    on the system disk (it copies videos there and deletes them), may shrink (2026-12-09: 1259 -> 24 there stopped all
+    downloads for two days). Also returns the videos each folder holds now, for the next look."""
     gone, now = [], {}
     for d in dict.fromkeys(folders):
         if not mounted(d):
             gone.append((d, 'drive not mounted'))
             continue
         try:
-            now[d] = sum(1 for f in os.listdir(d) if f.endswith('.mp4')) if os.path.isdir(d) else 0
+            now[d] = {f[:-4] for f in os.listdir(d) if f.endswith('.mp4')} if os.path.isdir(d) else set()
         except OSError as e:
             gone.append((d, f'not readable ({e.strerror})'))
-            continue
-        if on_drive(d) and before.get(d, 0) >= 100 and now[d] < before[d] / 2:
-            gone.append((d, f'{now[d]} videos, {before[d]} at the last look'))
+    seen = set().union(*now.values())
+    for d, vids in now.items():
+        held = before.get(d, set())
+        lost = held - seen  # neither here nor moved to another folder
+        if on_drive(d) and len(held) >= 100 and len(lost) > len(held) / 2:
+            gone.append((d, f'{len(vids)} videos, {len(held)} at the last look, {len(lost)} of them in no folder'))
     return gone, now
 
 
