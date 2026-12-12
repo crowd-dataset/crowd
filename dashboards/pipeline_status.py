@@ -243,6 +243,16 @@ def check_cookies_due():
         list(ex.map(lambda k: check_signed(k, accounts[k]), due))
 
 
+def locating(name):
+    """How many videos of a running batch its review page holds back until the run has looked up their localities
+    (propose_segments.unlocated; review_hub.locating)."""
+    try:
+        with open(os.path.join(rc.ROOT, name, 'plan.json')) as f:
+            return len(sw.ps.unlocated(json.load(f)))
+    except (OSError, ValueError):
+        return 0
+
+
 def cookies_needed(workers, downloads):
     """[{host, account, how, why}] of the machines YouTube asks to sign in now: a worker blocked by the sign-in
     check (it waits for a fresh cookies.txt) unless its machine's file is signed in (YouTube refuses the account or
@@ -394,9 +404,15 @@ def collect():
             waiting, proposed = rc.review_counts(c['name'])
             if not waiting:
                 continue
-            b = batches[c['name']] = dict(name=c['name'], waiting=waiting, proposed=proposed, host='')
+            b = batches[c['name']] = dict(name=c['name'], waiting=waiting, proposed=proposed, host='', locating=0)
         b['host'] = ', '.join(sorted(set(filter(None, b['host'].split(', '))) | {c.get('host', 'mini')}))
-    batches = list(batches.values())
+        if c.get('status') == 'processing' and not b['locating']:
+            b['locating'] = locating(c['name'])
+    # as the review hub counts them: a running batch's videos whose localities are still being looked up are not
+    # on its review page yet (user, 2026-12-12: this page said 7 batches, 45 videos; the hub 6 and 27)
+    for b in batches.values():
+        b['waiting'] -= b['locating']
+    batches = [b for b in batches.values() if b['waiting'] > 0]
     todo = json.load(open(rc.SHEET_TODO)) if os.path.exists(rc.SHEET_TODO) else []
     queue = json.load(open(rc.REFRESH_QUEUE)) if os.path.exists(rc.REFRESH_QUEUE) else []
     left = sum(1 for q in queue if (q['key'] not in state if q.get('key') else q['url'] not in by_url))  # not started
@@ -661,7 +677,9 @@ function goPort(p) {
 {% if s.batches %}<h2>Batches waiting for review</h2><div class="card"><table>
 <tr><th>channel</th><th>fetched on</th><th class="n">to review</th><th class="n">proposed</th></tr>
 {% for b in s.batches %}<tr><td>{{ b.name }}</td><td class="muted">{{ b.host }}</td>
- <td class="n">{{ b.waiting }}</td><td class="n">{{ b.proposed }}</td></tr>{% endfor %}
+ <td class="n">{{ b.waiting }}{% if b.locating %} <span class="small muted" title="videos whose localities the run
+ still looks up: on the review page once it has">+{{ b.locating }} locating</span>{% endif %}</td>
+ <td class="n">{{ b.proposed }}</td></tr>{% endfor %}
 </table></div>{% endif %}
 <h2>Channels by state</h2><div class="card"><table>
 <tr><th>state</th>{% for h in s.hosts %}<th class="n">{{ h }}</th>{% endfor %}<th class="n">all</th></tr>
