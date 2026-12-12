@@ -364,12 +364,12 @@ def index():
         # a load is the machine's, and so is a pause (wsl_yield.py pauses both workers of win5090): shown once, under
         # its name, not again for its second worker (lin5080b, wsl5090b; user, 2026-10-19 and 2026-10-20)
         w['machine'] = sync_workers.place(w['host'])[0]
-        w['wide'] = m is not None or w.get('what', '').startswith('paused')
+        w['wide'] = m is not None or w.get('what', '').startswith(('paused', 'resting'))
         w['same'] = w['wide'] and w['machine'] in loaded
         if w['wide']:
             loaded.add(w['machine'])
         w['level'] = None if not m else 'hi' if w['pct'] >= 60 else 'mid' if w['pct'] >= 30 else 'lo'
-        w['short'] = w.get('what', '').split(':')[0]
+        w['short'] = w['what'] if w.get('what', '').startswith('resting') else w.get('what', '').split(':')[0]
     # approved, never applied, nothing left to decide: Apply forgotten, or its answer lost in an outage (user,
     # 2026-10-20); its page open or not (DrivingShetland's open page hid it: user, 2026-10-24); a batch with videos
     # still to decide is in the list above
