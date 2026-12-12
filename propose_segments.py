@@ -253,7 +253,44 @@ def _me():
     return HELPER_NAMES.get(socket.gethostname())
 
 
+YT_CALLS = os.path.expanduser('~/.crowd_yt_calls.tsv')  # every YouTube call of this machine, one line each
+
+
+def _note_call(args, login, t0, result):
+    """A line in YT_CALLS: time, process, calling function, kind, video, login, for a peer, seconds, result
+    (user, 2026-12-12: how many YouTube calls a video costs, to cut the avoidable ones)."""
+    try:
+        f, caller, peer = sys._getframe(2), '?', 0
+        while f:
+            name = f.f_code.co_name
+            peer |= name == 'yt_dlp_for_peer'
+            if caller == '?' and not name.startswith(('_yt_dlp', '_note_call', 'yt_dlp_for_peer')):
+                caller = name
+            f = f.f_back
+        kind = ('list' if '--flat-playlist' in args else 'meta' if '-J' in args else 'stream' if '-j' in args
+                else 'clip' if '--download-sections' in args else 'download')
+        video = next((m[1] for a in args if (m := re.search(r'(?:v=|youtu\.be/)([\w-]{11})', str(a)))), '')
+        with open(YT_CALLS, 'a') as fh:
+            fh.write(f'{time.time():.0f}\t{os.getpid()}\t{caller}\t{kind}\t{video}\t{int(login)}\t{peer}\t'
+                     f'{time.time() - t0:.0f}\t{result}\n')
+    except Exception:  # noqa: BLE001 (a note never stops a call)
+        pass
+
+
 def _yt_dlp_here(*args, timeout=None, login=True):
+    t0, result = time.time(), 'error'
+    try:
+        out = _yt_dlp_call(args, timeout, login)
+        result = 'ok'
+        return out
+    except BotCheck:
+        result = 'refused'
+        raise
+    finally:
+        _note_call(args, login and bool(os.environ.get('YT_DLP_COOKIES')), t0, result)
+
+
+def _yt_dlp_call(args, timeout, login):
     # opt-in for when YouTube asks to sign in: YT_DLP_COOKIES=chrome (or firefox, ...) uses that browser's login,
     # or a path to a cookies.txt exported from a logged-in browser; login=False: without it
     jar = os.environ.get('YT_DLP_COOKIES') if login else None
