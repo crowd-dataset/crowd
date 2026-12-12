@@ -10543,6 +10543,14 @@ def route_localities(title, df, home=None, max_km=None, map_path=None, via_names
         max_km = None
     if city := area_city(title, df, home, (b or a)[4:6] if (b or a) else None):
         return [(0.0, 1.0, city)], None  # "… in the Bronx": all in New York, no route (upstate has a Longwood too)
+    # a drive from one street (or downtown, an airport) to another names no town: it is in the one the title names
+    # ("QATAR, FIFA WORLD CUP 2022 DOHA | Jawaan Street to Al-Waab Street | Driving around Doha", BbmeFerEvgs, was Al
+    # Rayyan, the municipality both streets lie in; user, 2026-12-12: "Doha in title"). Of 45 reviewed such titles
+    # naming a mapping locality, all 45 were approved there
+    written = english_states(title or '')
+    if m_ends and all(_generic_end(x) for x in m_ends.groups()[:2]) \
+            and (town := _title_locality(f'{written[:m_ends.start()]} {written[m_ends.end():]}', df)):
+        return [(0.0, 1.0, town)], None
     # a listed stop OpenStreetMap does not find ("Kostelec na Labem", mbmIaHfiARc): the drive from the next one
     vias = list(via_names or [])
     while vias and not (a and start):
