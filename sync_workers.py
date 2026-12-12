@@ -194,8 +194,11 @@ def check_workers():
         long = rc.LONG_VIDEO.search(last)  # a long video being analysed may stay silent part of its length
         nh, nm = (int(x) for x in now.strip().split(':'))
         age = (nh * 60 + nm - int(hm[1]) * 60 - int(hm[2])) % 1440 if hm else None
+        rest = re.search(r'rests from YouTube until (\d\d:\d\d)', last)
         if int(runners) == 0:
             what, ok = 'run_channels.py is not running', False
+        elif rest:  # refused by YouTube: the machine waits on purpose (ps.rest_machine), no fault (2026-12-12)
+            what, ok = f'resting until {rest[1]}', True
         elif problem(last):
             what, ok = f'{low}: {last.strip()[:160]}', False
         elif IDLE.search(last):
