@@ -8110,20 +8110,25 @@ NAME_NOTE = re.compile(r'\s*\((?:town|city|village|municipality|borough|balance|
                        r'[A-Z]{2,3})\)$', re.IGNORECASE)
 
 
-def _osm_names(name):
+def _osm_names(name, first=False, dash=True):
     """[the name to use, its other names] of an OpenStreetMap name: "Gùspini/Guspini" and "Arcidanu/San Nicolò
     d'Arcidano" are a town in Sardinian and Italian, offered for review as one name (XaKu6rRJEBw; user, 2026-11-19:
     "choose one and add the other one to locality_aka"). The one the mapping has, else the last: the country's own
-    language comes last ("Donostia/San Sebastián", "Alacant/Alicante"). Without a bracket saying which (NAME_NOTE)."""
+    language comes last ("Donostia/San Sebastián", "Alacant/Alicante"). Without a bracket saying which (NAME_NOTE).
+    Also with a dash between spaces, as South Tyrol's are written: "Franzensfeste - Fortezza" (as the mapping's
+    Bolzano and Bressanone, the Italian one). first: the first, as GeoNames writes a town's ("Murten/Morat": the
+    mapping's Biel [Bienne]; VLg7NVGwnSQ, user, 2026-12-12: "2nd name should be in locality_aka") and a town's before
+    its quarter's ("Dietikon / Almend"); dash: not split at a dash (GeoNames' "Alt - Lehndorf" is a quarter)."""
     name = NAME_NOTE.sub('', name) if name else name
     # (not inside brackets: "Area B (South Fraser Canyon/Sunshine Valley)" is one name)
-    parts = [x for x in re.split(r'\s*/\s*', name or '') if x.strip()] if '(' not in (name or '') else []
+    parts = [x for x in re.split(r'\s*/\s*|\s+[-–—]\s+' if dash else r'\s*/\s*', name or '') if x.strip()] \
+        if '(' not in (name or '') else []
     if len(parts) < 2:
         return [name]
     exact, known = _known_names(add_video._mtime_ns(add_video.FILE_PATH))
-    first = next((x for x in parts if x in exact), None) or next((x for x in parts if _name_key(x) in known),
-                                                                 parts[-1])
-    return [first] + [x for x in parts if x != first]
+    use = next((x for x in parts if x in exact), None) or next((x for x in parts if _name_key(x) in known),
+                                                               parts[0] if first else parts[-1])
+    return [use] + [x for x in parts if x != use]
 
 
 @lru_cache(maxsize=4)
@@ -8160,17 +8165,28 @@ def _remembered(fn):
 
 @_remembered
 def osm_aka(locality, country):
-    """The other names OpenStreetMap writes for a town of that name in the country (see _osm_names), [] without."""
+    """The other names OpenStreetMap writes for a town of that name in the country (see _osm_names), [] without:
+    those of its name as tagged, not as given in English ("Franzensfeste - Fortezza"), and in a country of several
+    languages (NATIONAL_LANGUAGES) its name in each of them (Murten's French Morat: VLg7NVGwnSQ, user, 2026-12-12:
+    "2nd name should be in locality_aka")."""
     code = _iso2(country)
     if not locality or not code:
         return []
     found = _nominatim('geocode', {'city': locality, 'country': code}, exactly_one=False, limit=10,
-                       addressdetails=True, language='en', timeout=15) or []
+                       addressdetails=True, namedetails=True, language='en', timeout=15) or []
     for r in found:
-        names = _osm_names(r.raw.get('name') or '')
-        if len(names) > 1 and _name_key(locality) in {_name_key(x) for x in names}:
-            return [x for x in names if x != locality]
+        tags = r.raw.get('namedetails') or {}
+        names = _osm_names(tags.get('name') or '') + _osm_names(r.raw.get('name') or '')
+        if _name_key(locality) not in {_name_key(x or '') for x in names}:
+            continue
+        names += [tags[f'name:{lang}'] for lang in NATIONAL_LANGUAGES.get(code, ()) if tags.get(f'name:{lang}')]
+        if aka := list(dict.fromkeys(x for x in names if x and x != locality)):
+            return aka
     return []
+
+
+# the languages a country writes its towns' names in (osm_aka)
+NATIONAL_LANGUAGES = {'CH': ('de', 'fr', 'it', 'rm'), 'BE': ('nl', 'fr', 'de'), 'LU': ('lb', 'fr', 'de')}
 
 
 # a district of a city far from its middle is a place of its own: "Hengli Island Tip Nansha Guangzhou" is Nansha,
@@ -8983,8 +8999,10 @@ def _nearby_places(lat, lon):
     key = f'c5:{clat:.2f},{clon:.2f}'
 
     # GeoNames' "Geroskipou Municipality", "Rødovre Municipality" are the towns (MSSn2YAVDEk; user, 2026-11-07)
+    # ... and its "Murten/Morat" Murten, its "Dietikon / Almend" Dietikon (_osm_names)
     def own(places):
-        return [[re.sub(r'(?<=\w) Municipality$', '', p[0]), *p[1:]] for p in places]
+        return [[re.sub(r'(?<=\w) Municipality$', '', _osm_names(p[0], first=True, dash=False)[0]), *p[1:]]
+                for p in places]
     with contextlib.suppress(OSError, ValueError), open(NEARBY_PLACES) as f:
         known = json.load(f)
         if key in known:
@@ -11529,7 +11547,12 @@ SIGN_ALIAS_KM = 3  # a city's sign this close to a mapping row is that row by an
 
 def settlements(lat, lon, km=30):
     """[[name, kind, lat, lon]] of OpenStreetMap's cities, towns, villages and hamlets within km of a point (asked
-    per 0.1 degree, kept in SETTLEMENTS); [] when Overpass does not answer."""
+    per 0.1 degree, kept in SETTLEMENTS); [] when Overpass does not answer. A name in two languages as one of them
+    (_osm_names): "Biel/Bienne" is the mapping's Biel."""
+    return [[_osm_names(x[0])[0], *x[1:]] for x in _settlements(lat, lon, km)]
+
+
+def _settlements(lat, lon, km):
     key = f'{round(lat, 1)},{round(lon, 1)},{km}'
     with contextlib.suppress(OSError, ValueError), open(SETTLEMENTS) as f:
         known = json.load(f)
