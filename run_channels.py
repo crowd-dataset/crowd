@@ -76,12 +76,15 @@ def log(msg):
 
 def rest(left):
     """Waits out this machine's rest from YouTube (ps.rest_machine), a line every 30 min (the pages call a log
-    silent for an hour stalled)."""
-    end = time.time() + left
-    while (left := end - time.time()) > 0:
-        log(f'YouTube asks to sign in: this machine rests from YouTube until '
-            f'{time.strftime("%H:%M", time.localtime(end))} (all its workers; a fresh cookies.txt helps)')
-        time.sleep(min(left, 30 * 60))
+    silent for an hour stalled). It ends early once the rest file is gone (deleted after new cookies, 2026-12-12:
+    lin5080's workers slept on until the old end)."""
+    end, said = time.time() + left, 0.0
+    while (left := min(end - time.time(), ps.machine_rest_left())) > 0:
+        if time.time() - said >= 30 * 60:
+            said = time.time()
+            log(f'YouTube asks to sign in: this machine rests from YouTube until '
+                f'{time.strftime("%H:%M", time.localtime(end))} (all its workers; a fresh cookies.txt helps)')
+        time.sleep(min(left, 60))
 
 
 PROCESSED_BY = {}  # channel url -> column E (Processed by), as last read
