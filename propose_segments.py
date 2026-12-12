@@ -1010,6 +1010,13 @@ WALKWAY_TITLE = re.compile(r'(?i)\b(?:boardwalk|promenade|esplanade|baywalk|seaw
                            r'|cycle ?(?:path|way|track)s?)\b')
 
 
+# a trail made for cycling, where no car goes: "Kawatiri Coastal Trail New Zealand 2025" of a channel filming from a
+# car and a bicycle (xwBUlgLOjTg; user, 2026-12-12: "bicycle"; its camera rolled 0.57 degrees, under BIKE_ROLL),
+# "Little River Rail Trail", "West Coast Wilderness Trail"; of reviewed titles naming one, the one was a bicycle
+CYCLE_TRAIL = re.compile(r'(?i)\b(?:coastal|rail|cycle|cycling|bike|wilderness|heritage) trails?\b|\bcycleways?\b')
+WALK_WORD = re.compile(r'(?i)\bwalk(?:s|ing)?\b|\bhik(?:e|es|ing)\b|\bon foot\b')
+
+
 def video_roll(sig):
     """The median roll_track reading (degrees) while moving, 0 under 3 such readings."""
     rt = np.asarray(sig.get('roll_track', np.zeros((0, 2)))).reshape(-1, 2)
@@ -13407,6 +13414,9 @@ def process_channel(url, country, out_dir, pause_s=15, limit=None, download=True
         elif (series := series_vehicle(meta['title'], plan, vid)) and series[0] != vt:
             vt, vehicle_note = series[0], (f'vehicle from the channel\'s titles opening "{series[1]}" ({series[2]} '
                                            f'reviewed, all {VEHICLE_TYPES[series[0]]})')
+        elif vt in (None, 0) and CYCLE_TRAIL.search(title_text(meta['title'])) \
+                and not DRIVE_TITLE.search(title_text(meta['title'])) and not WALK_WORD.search(meta['title']):
+            vt, vehicle_note = 4, f'{VEHICLE_TYPES[4]}: the title names a cycle trail (check the vehicle)'
         elif vt in NON_MOTOR and DRIVE_TITLE.search(title_text(meta['title'])):
             vt, vehicle_note = 0, f'vehicle from the title (a drive; the channel mostly: {VEHICLE_TYPES[vt]})'
         elif not DRIVE_TITLE.search(title_text(meta['title'])) \
