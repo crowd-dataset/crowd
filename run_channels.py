@@ -565,6 +565,18 @@ def deferred_todo(state, args, kind='multi_city'):
     return todo
 
 
+def check_loop(sync_workers):
+    """Every 15 min, which worker is idle or stuck (user, 2026-10-12), shown on the review hub. Its own thread: in
+    the sync loop it waited for review_lessons.py and the hourly sync, up to an hour each (2026-12-12: the hub
+    showed a check 90 min old and left lin5080 out)."""
+    while True:
+        try:
+            sync_workers.check_workers()
+        except Exception as e:  # noqa: BLE001 (a check never stops the sync)
+            log(f'worker check failed ({type(e).__name__}: {str(e)[:120]})')
+        time.sleep(15 * 60)
+
+
 def push_code_on_change(every_s=60):
     """Forever: when a .py file here changes, send the code to the worker machines (user, 2026-10-10: every update
     reaches them at once, not with the hourly sync), and every hour bring their batches here (sync_workers.py), also
@@ -572,7 +584,8 @@ def push_code_on_change(every_s=60):
     write review_lessons.md. A thread of the reviewing machine's runner (--sync)."""
     import sync_workers  # the laptop's: it names the workers
     threading.Thread(target=push_code_loop, args=(every_s,), daemon=True).start()
-    synced, lessons, checked = 0, 0, 0
+    threading.Thread(target=check_loop, args=(sync_workers,), daemon=True).start()
+    synced, lessons = 0, 0
     while True:
         if time.time() - lessons > 12 * 3600:  # what the reviews overrule, twice a day (user, 2026-10-11)
             try:
@@ -581,12 +594,6 @@ def push_code_on_change(every_s=60):
             except subprocess.TimeoutExpired:
                 log('review_lessons.py took over an hour: stopped it, next try in 12 hours')
             lessons = time.time()
-        if time.time() - checked > 15 * 60:  # a worker idle or stuck (user, 2026-10-12): shown on the review hub
-            try:
-                sync_workers.check_workers()
-            except Exception as e:  # noqa: BLE001 (a check never stops the sync)
-                log(f'worker check failed ({type(e).__name__}: {str(e)[:120]})')
-            checked = time.time()
         if time.time() - synced > 3600 and not on_hotspot():
             log('syncing the worker machines')
             try:
