@@ -56,17 +56,29 @@ def test_blocked_counts_only_youtube_refusing():
     assert not dv.BLOCKED.search("ERROR: [youtube] abc: Private video. Sign in if you've been granted access")
 
 
-def test_unseen_waits_for_a_drive_that_dropped_off(tmp_path):
+def test_unseen_waits_for_a_drive_that_dropped_off(tmp_path, monkeypatch):
     a, b = tmp_path / 'a', tmp_path / 'b'
     a.mkdir()
     b.mkdir()
     for i in range(200):
         (a / f'v{i}.mp4').write_bytes(b'')
+    monkeypatch.setattr(dv, 'on_drive', lambda d: True)  # the temporary folders stand for drives under /media
+    monkeypatch.setattr(dv, 'mounted', lambda d: True)
     gone, now = dv.unseen([str(a), str(b)], {})
-    assert gone == [] and now == {str(a): 200, str(b): 0}
-    for i in range(150):  # most of its videos gone at once: a drive dropping off, not a cleanup
-        (a / f'v{i}.mp4').unlink()
+    assert gone == [] and {d: len(v) for d, v in now.items()} == {str(a): 200, str(b): 0}
+    for i in range(150):  # most of its videos moved to another folder: no drive gone (crowd-tue-3, 2026-12-11)
+        (a / f'v{i}.mp4').rename(b / f'v{i}.mp4')
+    gone, moved = dv.unseen([str(a), str(b)], now)
+    assert gone == []
+    for i in range(150):  # most of its videos in no folder at once: a drive dropping off, not a cleanup
+        (b / f'v{i}.mp4').unlink()
     gone, _ = dv.unseen([str(a), str(b)], now)
     assert [d for d, _ in gone] == [str(a)]
+    gone, _ = dv.unseen([str(a), str(b)], moved)  # from the look after the move: b's 150 are now in no folder
+    assert [d for d, _ in gone] == [str(b)]
+    monkeypatch.setattr(dv, 'on_drive', lambda d: False)  # a folder off /media (main.py's on the system disk)
+    gone, _ = dv.unseen([str(a), str(b)], now)
+    assert gone == []
+    monkeypatch.undo()
     gone, _ = dv.unseen(['/media/nobody/not-a-drive-here/videos'], {})
     assert gone[0][1] == 'drive not mounted'
