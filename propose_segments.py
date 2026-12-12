@@ -7421,7 +7421,10 @@ ROAD = re.compile(r'\b(?:blvd|boulevard|st|street|ave|avenue|rd|road|dr|drive|fw
                   r'junction|exit|interchange|ramp|route|loop|line|'
                   # Japanese for avenue and road: "Wakamiya Oji" is no town of Oji (-VqR0H2f-JY)
                   r'oji|ōji|dori|dōri|kaido|kaidō)\b', re.I)
-CHAPTER_PREFIX = re.compile(r'^(?:start(?:ing)? (?:in|at|from)|finish(?:ing)? (?:in|at)|end(?:ing)? (?:in|at)|'
+# ("Start of the tour in Schüpfheim": ekZtkOZ4Wnc)
+CHAPTER_PREFIX = re.compile(r'^(?:(?:start(?:ing)?|finish(?:ing)?|end(?:ing)?) of the (?:tour|drive|trip|ride|route) '
+                            r'(?:in|at|from)|'
+                            r'start(?:ing)? (?:in|at|from)|finish(?:ing)? (?:in|at)|end(?:ing)? (?:in|at)|'
                             r'entering|arriv(?:e|ing|al) (?:in|at)|welcome to|'
                             r'(?:driving|heading|going|cruising) (?:to|into|through|in|around)|'
                             r'leaving|into|in|to|from|downtown)\s+', re.I)
@@ -12369,10 +12372,10 @@ def town_near(name, home, df=None, km=60, bare=False):
     hit = _town_near(name, home) if km == 60 and not bare else _town_near(name, home, km, bare)
     if not hit:
         return None
-    town, lat, lon, osm_state = (*hit, None)[:4]  # results remembered before the state came as (town, lat, lon)
+    town, lat, lon, osm_state, iso = (*hit, None, None)[:5]  # (town, lat, lon) in results remembered before
     rows = df[df['country'] == home[2]] if df is not None else None
     # the town's own state, as the mapping writes it (-VqR0H2f-JY: Zushi is in Kanagawa, not in Tokyo like home)
-    state = _mapping_state(osm_state, rows, home[2]) or home[1]
+    state = _mapping_state(osm_state, rows, home[2], iso) or home[1]
     if rows is not None:
         known = (rows['locality'].map(_name_key).eq(_name_key(town))  # in that state: Pasadena, TX is another
                  & (rows['state'].isna() | rows['state'].eq(state))).any()
@@ -12381,9 +12384,9 @@ def town_near(name, home, df=None, km=60, bare=False):
     return [town, state, home[2]]
 
 
-def _mapping_state(osm_state, rows, country):
+def _mapping_state(osm_state, rows, country, iso=None):
     """An OpenStreetMap state ("Kanagawa Prefecture", "California") as the mapping writes it ("Kanagawa", "CA"),
-    else None."""
+    else None. iso: its ISO 3166-2 code when known ("CH-LU" for "Lucerne")."""
     if not osm_state:
         return None
     if country == 'United States':
@@ -12399,8 +12402,9 @@ def _mapping_state(osm_state, rows, country):
     iso2 = common.get_iso2_country_code(common.correct_country(country))
     subs = list((iso2 and _subdivisions(iso2)) or [])
     keys = {_name_key(x) for x in names}
-    code = next((sub.code.split('-')[1] for sub in subs
-                 if _name_key(sub.name) in keys or any(_name_key(x) in keys for x in sub.name.split('/'))), None)
+    code = next((sub.code.split('-')[1] for sub in subs if sub.code == iso), None) or next((
+        sub.code.split('-')[1] for sub in subs
+        if _name_key(sub.name) in keys or any(_name_key(x) in keys for x in sub.name.split('/'))), None)
     labels = rows['state'].dropna() if rows is not None else []
     if code and len(labels) and labels.isin({sub.code.split('-')[1] for sub in subs}).mean() > 0.5:
         return code
@@ -12415,9 +12419,19 @@ def _town_near(name, home, km=60, bare=False):
     neighbourhood (and gives the city it is part of); GeoNames calls both a section of a populated place. bare: a
     suburb in no city is a town of its own (country towns in Australia: Stanwell Park, Cann River)."""
     d = max(1, km / 100)  # degrees around home to search in
-    r = _nominatim('geocode', f'{name}, {home[2]}', featuretype='settlement', addressdetails=True, language='en',
-                   timeout=15, viewbox=[(home[3] - d, home[4] - d), (home[3] + d, home[4] + d)], bounded=True)
-    if r is None or _km(home[3], home[4], r.latitude, r.longitude) > km:
+    found = _nominatim('geocode', f'{name}, {home[2]}', exactly_one=False, limit=5, featuretype='settlement',
+                       addressdetails=True, namedetails=True, language='en', timeout=15,
+                       viewbox=[(home[3] - d, home[4] - d), (home[3] + d, home[4] + d)], bounded=True) or []
+    found = [x for x in found if _km(home[3], home[4], x.latitude, x.longitude) <= km]
+    # the nearest town of that very name, not the best known one in reach: the "Hasle" chapter of a drive from
+    # Schüpfheim to Wolhusen is Hasle LU, not Hasle bei Burgdorf 30 km off, "Langendorf" by Solothurn no Langendorf
+    # in Vaud (ekZtkOZ4Wnc, Ka-2DTmoewY; user, 2026-12-12: "chapters were not used to offer localities")
+    # (a district of a city too: Crângași is Bucharest's, no village 50 km off; its name may go on: "Hasle (LU)")
+    key = _name_key(name)
+    same = [x for x in found if key in {_name_key(re.sub(r'\s*\(.*', '', n or '')) for n in (
+        x.raw.get('name'), (x.raw.get('namedetails') or {}).get('name'))}]
+    r = min(same, key=lambda x: _km(home[3], home[4], x.latitude, x.longitude)) if same else next(iter(found), None)
+    if r is None:
         return None
     address = r.raw.get('address', {})
     if _osm_type(r.raw) in ('city', 'town', 'village', 'municipality'):
@@ -12428,7 +12442,9 @@ def _town_near(name, home, km=60, bare=False):
             town = name
     # "Kamakura-shi" is Kamakura: a Japanese city's, ward's or town's suffix is no part of its name
     town = re.sub(r'-(?:shi|ku|cho|chō|machi|mura|gun)$', '', town or '') or None
-    return (town, r.latitude, r.longitude, address.get('state') or address.get('province')) if town else None
+    # (with the state's ISO code: OpenStreetMap's English "Lucerne" is the subdivision "Luzern", code LU)
+    return (town, r.latitude, r.longitude, address.get('state') or address.get('province'),
+            address.get('ISO3166-2-lvl4')) if town else None
 
 
 def _km(lat1, lon1, lat2, lon2):
