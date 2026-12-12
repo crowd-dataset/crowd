@@ -154,6 +154,11 @@ def _yt_dlp(*args, timeout=None, helpers=True, unlogged=True):
     helpers: when that is refused too, it runs on another machine (HELPERS) with that machine's own cookies
     (_yt_dlp_elsewhere). unlogged=False: not without the login (a stream address for ffmpeg: one asked for without a
     login comes from YouTube's TV client and refuses ffmpeg, 403, where yt-dlp's own download reads it)."""
+    if machine_rest_left():  # the whole machine rests from YouTube (rest_machine): neither login nor without
+        e = BotCheck('YouTube refused this machine lately: it rests from YouTube')
+        if not (helpers and unlogged):
+            raise e
+        return _yt_dlp_elsewhere(args, timeout, e)
     if not asked_here():  # (asking YouTube again with a login it asked about only prolongs its check)
         try:
             return _yt_dlp_here(*args, timeout=timeout)
@@ -194,6 +199,44 @@ def _yt_dlp_unlogged(args, timeout):
     except BotCheck:
         _unlogged_asked[0] = time.time()
         raise
+
+
+# A refusal with the login and without rests the whole machine: all its workers and the calls it makes for others
+# (yt_dlp_for_peer), through a file in the home folder. From 11 Dec 18:00 every worker was refused for 17 h: each
+# retried every 15 min and each helper call asked again, so an account's "rate-limited for up to an hour" never
+# passed (user, 2026-12-12). 1 h, doubled up to 4 h while YouTube refuses again within an hour of a rest's end
+MACHINE_REST = os.path.expanduser('~/.crowd_youtube_rest.json')
+MACHINE_REST_S, MACHINE_REST_MAX_S = 3600, 4 * 3600
+
+
+def machine_rest_left():
+    """Seconds this machine still rests from YouTube (rest_machine), 0 when it does not."""
+    try:
+        with open(MACHINE_REST) as f:
+            return max(0.0, json.load(f)['until'] - time.time())
+    except (OSError, ValueError, KeyError, TypeError):
+        return 0.0
+
+
+def rest_machine(why=''):
+    """Starts this machine's rest from YouTube after a refusal, unless one runs (another worker's); the seconds
+    left of it."""
+    now = time.time()
+    try:
+        with open(MACHINE_REST) as f:
+            last = json.load(f)
+    except (OSError, ValueError):
+        last = {}
+    if last.get('until', 0) > now:
+        return last['until'] - now
+    wait = MACHINE_REST_S
+    if now - last.get('until', 0) < MACHINE_REST_S:  # refused again soon after the last rest: twice as long
+        wait = min(MACHINE_REST_MAX_S, last.get('wait', MACHINE_REST_S) * 2)
+    tmp = f'{MACHINE_REST}.{os.getpid()}'
+    with open(tmp, 'w') as f:
+        json.dump(dict(until=now + wait, wait=wait, at=now, why=why[:200]), f)
+    os.replace(tmp, MACHINE_REST)
+    return wait
 
 
 _here_asked = [0.0]  # when YouTube last asked this machine to sign in
@@ -353,6 +396,8 @@ def yt_dlp_for_peer():
         got = dict(out=_yt_dlp(*args, timeout=req.get('timeout'), helpers=False))
     except BotCheck as e:
         got = dict(bot=str(e))
+        if not machine_rest_left():  # refused with this machine's login and without: it rests (rest_machine)
+            rest_machine(f'helping a peer: {e}')
     except RuntimeError as e:
         got = dict(error=str(e))
     print(json.dumps(got), flush=True)
