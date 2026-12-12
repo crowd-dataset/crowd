@@ -154,6 +154,7 @@ def _yt_dlp(*args, timeout=None, helpers=True, unlogged=True):
     helpers: when that is refused too, it runs on another machine (HELPERS) with that machine's own cookies
     (_yt_dlp_elsewhere). unlogged=False: not without the login (a stream address for ffmpeg: one asked for without a
     login comes from YouTube's TV client and refuses ffmpeg, 403, where yt-dlp's own download reads it)."""
+    helpers = helpers and _me() not in NO_YOUTUBE  # (it borrows no other machine's account: NO_YOUTUBE)
     if machine_rest_left():  # the whole machine rests from YouTube (rest_machine): neither login nor without
         e = BotCheck('YouTube refused this machine lately: it rests from YouTube')
         if not (helpers and unlogged):
@@ -289,9 +290,11 @@ def _yt_dlp_here(*args, timeout=None, login=True):
 # (2026-12-06, mini's Wi-Fi being slow for nine workers) but its downloader, on the same account and address, fell
 # from 30 videos an hour to 10 and YouTube began asking lin4080 to sign in: taken out (user, 2026-12-06)
 HELPERS = ('mini', 'wsl5090', 'lin5080')
-# machines that never ask YouTube themselves, only through a helper, and help none: YouTube signed out wsl5090's
-# cookies within hours on two accounts (oleg five times, bazilinskyy in 3 h on 2026-11-28), so its address is
-# flagged; its calls are spread over the other helpers at random (user, 2026-11-28)
+# machines that never use a login of their own and help none: YouTube signed out wsl5090's cookies within hours on
+# two accounts (oleg five times, bazilinskyy in 3 h on 2026-11-28), so its address is flagged. Its calls went
+# through the helpers (user, 2026-11-28) until 2026-12-12, when YouTube refused mini and lin5080 while they fetched
+# for wsl5090's workers, an hour after a 2-hour rest: since then it asks YouTube only itself, without a login, and
+# rests when refused (rest_machine), so mini's and lin5080's accounts serve only their own workers (user, 2026-12-12)
 NO_YOUTUBE = ('wsl5090',)
 HELPER_NAMES = {'TUE018178': 'mini', 'TUE055687': 'wsl5090', 'tue20234844-X870-AORUS-ELITE-WIFI7': 'lin5080',
                 'TUE036034': 'lin4080'}
