@@ -234,7 +234,7 @@ def rest_machine(why=''):
         wait = min(MACHINE_REST_MAX_S, last.get('wait', MACHINE_REST_S) * 2)
     tmp = f'{MACHINE_REST}.{os.getpid()}'
     with open(tmp, 'w') as f:
-        json.dump(dict(until=now + wait, wait=wait, at=now, why=why[:200]), f)
+        json.dump({'until': now + wait, 'wait': wait, 'at': now, 'why': why[:200]}, f)
     os.replace(tmp, MACHINE_REST)
     return wait
 
@@ -12237,6 +12237,47 @@ def _route_end(name, ends):
     return next((list(e) for e in ends if _name_key(e[0]) == _name_key(name)), None)
 
 
+PARK_NAME = re.compile(r"\b((?:[A-Z][\w'’.-]*[ \t]+){1,3})National Park\b")
+PARK_LEAD = {'drive', 'drives', 'driving', 'through', 'thru', 'into', 'in', 'to', 'the', 'around', 'across', 'scenic',
+             'visit', 'visiting', 'explore', 'exploring', 'road', 'trip', 'tour', 'of', 'at'}
+
+
+def park_locality(title, description, df):
+    """(locality, phrase) for a drive in a national park the title names and the description calls one ("Why This
+    Yosemite Route is So Mesmerizing", "... beauty of Yosemite National Park ...": 3yBZ2-ygLeU, S5Ku8momyyg of a
+    channel in Amman; user, 2026-12-12: "Yosemite in title"): the settlement in or by it named after it (Yosemite
+    Village, as Grand Canyon Village), anywhere in the world; else None."""
+    for m in PARK_NAME.finditer(f'{title}\n{description or ""}'):
+        words = m.group(1).split()
+        while words and words[0].lower() in PARK_LEAD:  # "Drive Through Yosemite"
+            words.pop(0)
+        name = ' '.join(words)
+        if name and re.search(rf"(?i)\b{re.escape(name)}", title or '') and (loc := _park_town(name, df)):
+            return loc, f'{name} National Park'
+    return None
+
+
+def _park_town(name, df):
+    countries = {common.get_iso2_country_code(common.correct_country(c)): c for c in df['country'].dropna().unique()}
+    countries.pop(None, None)
+    park = _osm_place(f'{name} National Park', tuple(sorted(countries)))
+    if not park or park[4] is None or park[2] not in countries:
+        return None
+    box = [(park[4] - 1, park[5] - 1), (park[4] + 1, park[5] + 1)]  # (Banff is 70 km off its park's middle)
+    found = _nominatim('geocode', name, exactly_one=False, limit=10, featuretype='settlement', addressdetails=True,
+                       language='en', timeout=15, viewbox=box, bounded=True) or []
+    found = [r for r in found if _name_key(r.raw.get('name') or '').startswith(_name_key(name))
+             and _osm_type(r.raw) in ('city', 'town', 'village', 'hamlet', 'municipality')
+             and _km(park[4], park[5], r.latitude, r.longitude) <= 100]
+    if not found:
+        return None
+    r = min(found, key=lambda r: _km(park[4], park[5], r.latitude, r.longitude))
+    country = countries[park[2]]
+    address = r.raw.get('address', {})
+    state = _mapping_state(address.get('state') or address.get('province'), df[df['country'] == country], country)
+    return [r.raw.get('name'), state, country]
+
+
 def _end_or_town(name, ends, around, df):
     """The end of a drive that name is (_route_end), else the town of that name near around (town_near)."""
     return _route_end(name, ends) or town_near(name, around, df)
@@ -13783,6 +13824,7 @@ def process_channel(url, country, out_dir, pause_s=15, limit=None, download=True
             there = None if home and any(c != home[2] for c in title_countries(p['title'])) else home
             found = found or (drive and place_locality([ph for x in drive.groups()[:2] for ph in place_phrases(x)],
                                                        df[told_reach], there))
+            found = found or park_locality(p['title'], description, df)
             # a freeway drive whose only place is a region or a sight, or none: no town to give it, unless its GPS
             # overlay says (HXJ9w8h4CwA, "Southern California freeway drive" was Los Angeles; user, 2026-10-16)
             sig_path = os.path.join(out_dir, f"{p['video']}_signals.npz")
