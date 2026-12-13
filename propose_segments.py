@@ -16246,6 +16246,7 @@ def review(plan_path, port=None):
         night = before[-1]['night'] if before else (e['segments'][0]['night'] if e['segments'] else 0)
         e['segments'] = sorted(e['segments'] + [{'start': start, 'end': end, 'night': night}],
                                key=lambda s: s['start'])
+        in_time_order(p)
         save(plan)
         return jsonify(start=start, end=end)
 
@@ -16297,6 +16298,12 @@ def review(plan_path, port=None):
         save(plan)
         return jsonify(ok=True)
 
+    def in_time_order(p):
+        """A video's locality groups in the order of their first segments, empty groups last: a segment moved to a
+        new locality, or added in one, came after the rest whatever its time (user, 2026-12-13: Ede at 19:32 after
+        Barneveld at 29:16, "segments are not in chronological order"). The page reloads after either."""
+        p['entries'].sort(key=lambda e: min((s['start'] for s in e['segments']), default=float('inf')))
+
     @app.route('/move', methods=['POST'])
     def move():
         """Put a segment under a new locality group of the same video, whose locality is then picked."""
@@ -16313,6 +16320,7 @@ def review(plan_path, port=None):
         if not segs:
             p['entries'].pop(d['entry'])
         p['entries'].append({'locality': None, 'guessed': False, 'segments': [s]})
+        in_time_order(p)
         save(plan)
         return jsonify(ok=True)
 
