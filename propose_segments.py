@@ -264,7 +264,7 @@ def _note_call(args, login, t0, result):
         while f:
             name = f.f_code.co_name
             peer |= name == 'yt_dlp_for_peer'
-            if caller == '?' and not name.startswith(('_yt_dlp', '_note_call', 'yt_dlp_for_peer')):
+            if caller == '?' and name != 'run' and not name.startswith(('_yt_dlp', '_note_call', 'yt_dlp_for_peer')):
                 caller = name
             f = f.f_back
         kind = ('list' if '--flat-playlist' in args else 'meta' if '-J' in args else 'stream' if '-j' in args
