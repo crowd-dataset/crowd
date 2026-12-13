@@ -8,6 +8,7 @@ Nothing here writes to the mapping file.
 """
 import argparse
 import ast
+import atexit
 import contextlib
 import datetime
 import fcntl
@@ -155,6 +156,11 @@ def _yt_dlp(*args, timeout=None, helpers=True, unlogged=True):
     (_yt_dlp_elsewhere). unlogged=False: not without the login (a stream address for ffmpeg: one asked for without a
     login comes from YouTube's TV client and refuses ffmpeg, 403, where yt-dlp's own download reads it)."""
     helpers = helpers and _me() not in NO_YOUTUBE  # (it borrows no other machine's account: NO_YOUTUBE)
+    if (saved := _from_lookup(args, login_only=not unlogged)) is not None:
+        try:  # the video's lookup made here lately (_keep_lookup): yt-dlp asks YouTube nothing, it only downloads
+            return _yt_dlp_here(*saved[0], timeout=timeout, login=saved[1])
+        except RuntimeError:  # its addresses expired or refused (403): asked again as before
+            _LOOKUPS.pop(saved[2], None)
     if machine_rest_left():  # the whole machine rests from YouTube (rest_machine): neither login nor without
         e = BotCheck('YouTube refused this machine lately: it rests from YouTube')
         if not (helpers and unlogged):
@@ -254,6 +260,7 @@ def _me():
 
 
 YT_CALLS = os.path.expanduser('~/.crowd_yt_calls.tsv')  # every YouTube call of this machine, one line each
+CALL_VIDEO = re.compile(r'(?:v=|youtu\.be/|/)([\w-]{11})(?:\.info\.json)?$')  # a watch URL, or a saved lookup
 
 
 def _note_call(args, login, t0, result):
@@ -269,7 +276,9 @@ def _note_call(args, login, t0, result):
             f = f.f_back
         kind = ('list' if '--flat-playlist' in args else 'meta' if '-J' in args else 'stream' if '-j' in args
                 else 'clip' if '--download-sections' in args else 'download')
-        video = next((m[1] for a in args if (m := re.search(r'(?:v=|youtu\.be/)([\w-]{11})', str(a)))), '')
+        video = next((m[1] for a in args if (m := CALL_VIDEO.search(str(a)))), '')
+        if '--load-info-json' in args:  # no YouTube request: its saved lookup (_from_lookup)
+            result = f'reused-{result}'
         with open(YT_CALLS, 'a') as fh:
             fh.write(f'{time.time():.0f}\t{os.getpid()}\t{caller}\t{kind}\t{video}\t{int(login)}\t{peer}\t'
                      f'{time.time() - t0:.0f}\t{result}\n')
@@ -277,11 +286,61 @@ def _note_call(args, login, t0, result):
         return
 
 
+# a video's lookup (-J: its formats with their addresses) made here, reused by its later downloads, clips and stream
+# address through --load-info-json: YouTube is asked once per video, not once per call (user, 2026-12-12: from 3,265
+# calls in 12 h on four machines, an analysed video asked YouTube 3-5 times; 43% of the calls were such downloads).
+# Only a lookup made here: an address works only from the machine it was asked for. Stream addresses for ffmpeg
+# (the stream, --download-sections) only from a lookup with the login: one without it refuses ffmpeg (403)
+LOOKUP_REUSE_S = 2 * 3600  # YouTube's addresses last about 6 h
+_LOOKUPS = {}  # video id -> (time, path of its saved lookup, made with the login)
+_LOOKUP_DIR = []
+WATCH_URL = re.compile(r'https://www\.youtube\.com/watch\?v=([\w-]{11})')
+
+
+def _keep_lookup(args, out, login):
+    """Saves a -J lookup of one video made here, for _from_lookup."""
+    urls = [m[1] for a in args if (m := WATCH_URL.fullmatch(str(a)))]
+    if '-J' not in args or '--flat-playlist' in args or len(urls) != 1 or '"formats"' not in out:
+        return
+    try:
+        if not _LOOKUP_DIR:
+            _LOOKUP_DIR.append(tempfile.mkdtemp(prefix='crowd_lookups_'))
+            atexit.register(shutil.rmtree, _LOOKUP_DIR[0], True)
+        now = time.time()
+        for v, (t, p, _) in list(_LOOKUPS.items()):  # old ones go
+            if now - t > LOOKUP_REUSE_S:
+                _LOOKUPS.pop(v, None)
+                with contextlib.suppress(OSError):
+                    os.remove(p)
+        path = os.path.join(_LOOKUP_DIR[0], f'{urls[0]}.info.json')
+        with open(path + '.tmp', 'w') as f:
+            f.write(out)
+        os.replace(path + '.tmp', path)
+        _LOOKUPS[urls[0]] = (now, path, login)
+    except OSError:
+        pass
+
+
+def _from_lookup(args, login_only=False):
+    """(args with the video's URL replaced by its saved lookup, login, video id), or None: no lookup of it here, an
+    old one, or one without the login where ffmpeg reads the address (login_only, --download-sections)."""
+    hits = [(i, m[1]) for i, a in enumerate(args) if (m := WATCH_URL.fullmatch(str(a)))]
+    if len(hits) != 1 or '-J' in args or '--flat-playlist' in args:
+        return None
+    i, vid = hits[0]
+    got = _LOOKUPS.get(vid)
+    if not got or time.time() - got[0] > LOOKUP_REUSE_S or not os.path.exists(got[1]) \
+            or ((login_only or '--download-sections' in args) and not got[2]):
+        return None
+    return (*args[:i], '--load-info-json', got[1], *args[i + 1:]), got[2], vid
+
+
 def _yt_dlp_here(*args, timeout=None, login=True):
     t0, result = time.time(), 'error'
     try:
         out = _yt_dlp_call(args, timeout, login)
         result = 'ok'
+        _keep_lookup(args, out, login and bool(os.environ.get('YT_DLP_COOKIES')))
         return out
     except BotCheck:
         result = 'refused'
@@ -4254,6 +4313,11 @@ def _overlay_text(stream, t):
 
 _STREAMS = {}  # video id -> (time, (url, headers)): one request for the steps reading its 720p stream
 STREAM_REUSE_S = 3600  # YouTube's stream addresses last about 6 h
+# a login YouTube offers no stream ("Requested format is not available": rate-limited) is not asked for one again
+# this long; the steps read the downloaded 720p copy (user, 2026-12-13: 134 of mini's 398 calls in 12 h were such
+# refused asks, each step of each video asking again)
+STREAM_REFUSED_S = 3600
+_stream_refused = [0.0]
 
 
 def _stream(video_id):
@@ -4265,7 +4329,15 @@ def _stream(video_id):
     try:
         if asked_here():
             raise BotCheck('YouTube asked this machine to sign in')
-        got = _stream_ask(video_id)
+        if time.time() - _stream_refused[0] < STREAM_REFUSED_S:
+            raise BotCheck('YouTube offered this login no stream lately')
+        try:
+            got = _stream_ask(video_id)
+        except RuntimeError as e:
+            if isinstance(e, BotCheck) or not NO_FORMAT.search(str(e)):
+                raise
+            _stream_refused[0] = time.time()
+            raise BotCheck(str(e)) from None
     except BotCheck:  # the 720p copy, downloaded here without the login or through a helper, read as a file
         got = (_stream_file(video_id), '')
     _STREAMS[video_id] = (time.time(), got)
