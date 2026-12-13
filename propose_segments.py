@@ -7800,7 +7800,32 @@ DISTANCE_FROM = re.compile(r"(?i:\b\d+(?:[.,]\d+)?\s*(?:km|kms|kilomet(?:er|re)s
 VEHICLE_WORDS = {'van', 'bus', 'car', 'cab', 'taxi', 'tram', 'truck', 'camper', 'jeep', 'rv', 'suv'}
 
 
-def _title_locality(title, df, exact_case=False, word_needs_state=False):
+# countries whose towns' names a title may write in a case ending of a Slavic language (_title_locality)
+SLAVIC_COUNTRIES = {'Poland', 'Czechia', 'Czech Republic', 'Slovakia', 'Slovenia', 'Croatia', 'Bosnia and Herzegovina',
+                    'Serbia', 'Montenegro', 'North Macedonia', 'Bulgaria', 'Russia', 'Ukraine', 'Belarus'}
+
+
+def slavic_cases(name):
+    """A regex of a town's name in its usual case endings (as written is looked for first): a consonant gains -a,
+    -u, -em, -ie, -iu ("Puck": "Pucka", "Pucku"), a final -o or -e becomes -a or -u ("Sarajevo": "Sarajeva"), a
+    final -a becomes -y, -i, -ę, -ą, -e or -u ("Warszawa": "Warszawy", "Gdynia": "Gdyni")."""
+    low = name[-1].lower()
+    if low in 'oe':
+        return f'{re.escape(name[:-1])}(?:a|u|om|em)'
+    if low == 'a':
+        return f'{re.escape(name[:-1])}(?:y|i|ę|ą|e|u|om)'
+    if low.isalpha() and low not in 'aeiouyąęóiíáéúůěýа':
+        return f'{re.escape(name)}(?:a|u|em|ie|iu|om|ом|а|у|е)'
+    return re.escape(name)
+
+
+def _title_locality(title, df, exact_case=False, word_needs_state=False, cases=None):
+    # (in case endings only when nothing is named as written: "Kuševac 4K | ... Kod Đakova" is Kuševac, "Ulice ...
+    # Grada Vukovara, Zagreb" Zagreb; of 33 reviewed titles that change otherwise 20 lost the reviewer's town)
+    if cases is None:
+        return _title_locality(title, df, exact_case, word_needs_state, False) or (
+            _title_locality(title, df, exact_case, word_needs_state, True)
+            if df['country'].isin(SLAVIC_COUNTRIES).any() else None)
     # letters as the mapping writes them: "A" + a combining ring is "Å" (Tjcd2Tk5voc's "ÅRE"; user, 2026-11-30)
     title = DISTANCE_FROM.sub(' ', unicodedata.normalize('NFC', english_states(title) or ''))
     # a small town named by an ordinary word (White, GA; Lead, SD; Happy, TX: ordinary) counts only with its state
@@ -7821,7 +7846,10 @@ def _title_locality(title, df, exact_case=False, word_needs_state=False):
             # (a short alias, "LA", counts in capitals only: below)
             # ... and so does one named by a vehicle, whatever its length: "Camper Van Rental Trouble" is no Van,
             # Türkiye (NLGGlzU0B9o; user, 2026-10-28: "Van is a type of car")
-            if not word_needs_state and (len(name) > 3 and ordinary(name) or name.lower() in VEHICLE_WORDS) \
+            # (a name in a case ending is no English word: "ulicami Pucka" is Puck, though "puck" is a word)
+            inflected = cases and row['country'] in SLAVIC_COUNTRIES and len(name) > 3 and ' ' not in name
+            word = len(name) > 3 and ordinary(name) or name.lower() in VEHICLE_WORDS
+            if not word_needs_state and word and not inflected \
                     and row['country'] not in named and not (
                     state and (
                         re.search(rf'\b{re.escape(state)}\b', title or '')
@@ -7830,6 +7858,14 @@ def _title_locality(title, df, exact_case=False, word_needs_state=False):
             # short aliases such as "LA" only count in capitals, so "la" in a Spanish title does not match
             flags = 0 if exact_case or len(name) <= 3 else re.I
             written = re.escape(name)
+            # ... or in a case ending of its language: "przejazd ulicami Pucka" is Puck (Ld68i90IJ4k, nimmerarti1208;
+            # user, 2026-12-13: "Puck in title"), "od Sarajeva", "ulice Warszawy" (slavic_cases)
+            # ... not after "near" ("Selo Kod Valpova" is no Valpovo)
+            if inflected:
+                # (as written too, unless an English word: "Makarska - Baška Voda" names two towns, as before)
+                ending = slavic_cases(name)
+                written = (r'(?<!kod\s)(?<!blizu\s)(?<!pored\s)(?<!koło\s)(?<!obok\s)'
+                           + (ending if word else f'(?:{ending}|{re.escape(name)})'))
             # ... or all in capitals when the title names its country too: "DRIVE TOUR SWEDEN - ÅRE SKI AREA" is Åre
             # (Tjcd2Tk5voc; user, 2026-11-30)
             if len(name) <= 3 and name != name.upper() and row['country'] in named:
