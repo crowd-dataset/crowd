@@ -871,12 +871,19 @@ def _upload_quarters(seg):
                  .group_by("quarter", "continent", maintain_order=True).len().sort("quarter"))
     today = date.today()
     current = date(today.year, (today.month - 1) // 3 * 3 + 1, 1)
+    # the popup names the quarter ("2026 Q1"): by default it showed the date as the year ticks do, "2026", and
+    # "pattern_shape=False" (user, 2026-12-13)
+    videos = videos.with_columns(pl.format("{} Q{}{}", pl.col("quarter").dt.year(), pl.col("quarter").dt.quarter(),
+                                           pl.when(pl.col("quarter") == current).then(pl.lit(" (not complete yet)"))
+                                             .otherwise(pl.lit(""))).alias("quarter_label"))
     fig = px.bar(videos.to_pandas(), x="quarter", y="len", color="continent", **CONTINENT_STYLE,
                  pattern_shape=[q == current for q in videos["quarter"]], pattern_shape_map={True: "/", False: ""},
+                 custom_data=["quarter_label", "continent"],
                  labels={"quarter": "Quarter of upload", "len": "Number of videos"})
     # px makes one trace per continent and hatching; show each continent once in the legend
     fig.for_each_trace(lambda t: t.update(name=t.name.split(", ")[0], legendgroup=t.name.split(", ")[0],
                                           showlegend=t.name.endswith("False")))
+    fig.update_traces(hovertemplate="<b>%{customdata[1]}</b><br>%{customdata[0]}<br>%{y:,} videos<extra></extra>")
     # legend inside the empty top-left corner, so the bars (and their labels) get the full width
     margin = dict(l=80, r=20, t=20, b=90)
     fig.update_layout(bargap=0.1, margin=margin, legend=dict(x=0.01, y=0.99, bgcolor="rgba(255,255,255,0.8)"))
