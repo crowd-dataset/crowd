@@ -5691,6 +5691,11 @@ def hd_fetch_quietly(video_id):
 # where day turns to night or back need finding (user, 2026-11-29: Annaba web TV, "videos there are close to
 # perfect. the driver only stops sometimes to be parked"); the others added by the user the same day): analysed
 # with light_steps, nothing held back (videos over an hour too), every video not in the mapping, not only new uploads
+# channels filmed from the front of their own buses: "Lijn 108 Ede - Apeldoorn" is a bus there, not a tram
+# (NOT_DRIVING_TITLE), and a drive between the towns it names (keolis_praktischonthejob, nhnlijnen; user, 2026-12-13:
+# "offer them", after LOXPUi9UzKY's "Lijn C3 Wageningen - Ede" was approved split between the towns)
+BUS_LINE_CHANNELS = {'UC5HN5FCmTWJr9KFzMOM3axQ', 'UCnVIYe-o6wKMorsVpNELBNA'}
+LINE_NUMBER = re.compile(r'(?i)\b(?:lijn|linie|ligne|l[ií]nea)\s+\d+[a-z]?\b')
 LIGHT_CHANNELS = ('annabawebtv', 'pakat_travels', 'vinhbtr', 'passeios_no_rio_com_uber', 'roamingnwatching')
 
 
@@ -6703,6 +6708,8 @@ def exclusion_reason(meta):
     if hit and not re.search(r'\breal\b', title, re.IGNORECASE):
         return f"a computer game (mentions '{hit.group(0).strip()}')"
     hit = NOT_DRIVING_TITLE.search(title)
+    if hit and meta.get('channel_id') in BUS_LINE_CHANNELS:  # their line numbers are buses (BUS_LINE_CHANNELS)
+        hit = NOT_DRIVING_TITLE.search(LINE_NUMBER.sub(' ', title))
     if hit and not says_drive(title):
         return f"not a drive (title mentions '{hit.group(0)}')"
     hit = NATURE_TITLE.search(title)
