@@ -274,7 +274,7 @@ def _note_call(args, login, t0, result):
             fh.write(f'{time.time():.0f}\t{os.getpid()}\t{caller}\t{kind}\t{video}\t{int(login)}\t{peer}\t'
                      f'{time.time() - t0:.0f}\t{result}\n')
     except Exception:  # noqa: BLE001 (a note never stops a call)
-        pass
+        return
 
 
 def _yt_dlp_here(*args, timeout=None, login=True):
@@ -9606,6 +9606,12 @@ FROM_TO = (re.compile(r"\bfrom\s+(.+?)\s+to(?:wards?)?\s+(.+?)" + _END, re.I),
            # dk 79" (pawel314; user, 2026-10-18)
            re.compile(r"^\[CABVIEW\]\s*" + _DASH_TOWN + r"\s+[-–—]\s+" + _DASH_TOWN + r"(?:\s|$)"),
            re.compile(_DASH_TOWN + r"\s+[-–—]\s+" + _DASH_TOWN + r"\s+(?:dk|dw|DK|DW)\s*\d"),
+           # ... or a bus line's number before them: "Lijn C3 Wageningen - Ede via de Campus" (LOXPUi9UzKY,
+           # keolis_praktischonthejob; user, 2026-12-12: "drive between towns in title"; its 4 reviewed such videos
+           # all split by hand between the two towns)
+           re.compile(r"^(?i:lijn|line|linie|ligne|linea|línea|buslijn|buslinie|bus)\s+[A-Z]?\d{1,4}[A-Za-z]?:?\s+"
+                      + _DASH_TOWN + r"\s+[-–—]\s+" + _DASH_TOWN
+                      + r"(?:\s+via\s+[^|–—:(]+?)?\s*(?:\s[-–—|]\s|\||\(|$)"),
            # ... or after a drive word and a colon, with "!" at the end: "Drive Georgia: Richmond Hill to Savannah!"
            # (EewSTf-hgz8, DeceleratedTravel; user, 2026-10-23)
            re.compile(rf"\b(?:[Dd]rive|[Dd]riving|DRIVE|DRIVING)\b[^:|]{{0,30}}:\s+({_ARROW_TO})\s+[Tt]o\s+"
