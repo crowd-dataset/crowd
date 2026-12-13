@@ -9618,6 +9618,10 @@ _DRIVEN_SH = (r"(?:^(?i:put|vo[žz]nja)\s+|\b(?i:vo[žz]nj[aeiu]|autom(?:obilom)
 # the towns a title opens with, a stop between them maybe, before a comma: "Cvetke (Kraljevo) - Mrčajevci - Čačak, ..."
 _OPEN_PAIR = (r"(?:(?i:put|vo[žz]nja)\s+)?" + _DASH_TOWN + r"(?:\s+[-–—]\s+" + _DASH_TOWN.replace('(', '(?:', 1)
               + r")*?\s+[-–—]\s+" + _DASH_TOWN + r"(?=\s*,)")
+# the countries' names (pycountry, the mapping's and their aliases), for a title's piece that is a town and its country
+_COUNTRY_NAMES = '|'.join(sorted({re.escape(x) for x in [c.name for c in pycountry.countries]
+                                  + [getattr(c, 'common_name', c.name) for c in pycountry.countries]
+                                  + list(COUNTRY_ALIASES)}, key=len, reverse=True))
 FROM_TO = (re.compile(r"\bfrom\s+(.+?)\s+to(?:wards?)?\s+(.+?)" + _END, re.I),
            # without "from": "Driving Lincoln to Hickman, Nebraska" (yQbYiSKgB-I), "Ashland to Waterloo Drive Tour"
            # ... also "4K POV Drive: Fremont to Downtown Omaha, Nebraska" (iSMg2dH2uuA: a colon after the word)
@@ -9685,6 +9689,21 @@ FROM_TO = (re.compile(r"\bfrom\s+(.+?)\s+to(?:wards?)?\s+(.+?)" + _END, re.I),
            # dk 79" (pawel314; user, 2026-10-18)
            re.compile(r"^\[CABVIEW\]\s*" + _DASH_TOWN + r"\s+[-–—]\s+" + _DASH_TOWN + r"(?:\s|$)"),
            re.compile(_DASH_TOWN + r"\s+[-–—]\s+" + _DASH_TOWN + r"\s+(?:dk|dw|DK|DW)\s*\d"),
+           # ... or a piece of a drive's title between bars: "Rainy Day Drive In Germany | Crailsheim - Rot am See |
+           # HDR" (6vC8oW1q6uc, ndriversa; user, 2026-12-13: "drive between 2 towns in title"); not a time, view,
+           # street or district ("| Night Tour - Amazing View |", "| Al Salamah - Saudi Arabia |"), nor a town and its
+           # state or country ("| Lincoln - Nebraska |", "| USA - South GA |")
+           # ... nor in a city the title names, whose districts they are ("Drive View in Jeddah | Salamah - Rehab"
+           # was routed by Abha to Dammam): "in" a country only ("Driving in Austria | Innsbruck - Scharnitz")
+           re.compile(r"^(?=.*\b(?:[Dd]riv(?:e|ing)|DRIV(?:E|ING)|[Rr]oad ?[Tt]rip|ROAD ?TRIP)\b)"
+                      rf"(?!.*\b(?i:in|around|through)\s+(?!(?i:the|{_STATE_NAMES}|{_COUNTRY_NAMES})\b)[A-Z])"
+                      r".*?[|｜]\s*"
+                      r"(?![^|｜]*\b(?i:drives?|driving|tour|view|asmr|pov|scenic|amazing|beautiful|day|night|"
+                      r"morning|afternoon|evening|sunset|rainy?|city|downtown|district|road|street|st|avenue|mall|"
+                      r"airport|hotel|expressway|highway|motorway|freeway|coast|island|centre|center|border|crossing|"
+                      r"update|live|part|travel|vlog|USA|UK|KSA|UAE)\b)"
+                      rf"(?!(?i:{_STATE_NAMES}|{_COUNTRY_NAMES})\b)(" + _NAME + r")\s+[-–—]\s+"
+                      rf"(?!(?i:{_STATE_NAMES}|{_COUNTRY_NAMES})\b)(" + _NAME + r")\s*(?:[|｜]|$)"),
            # ... or a bus line's number before them: "Lijn C3 Wageningen - Ede via de Campus" (LOXPUi9UzKY,
            # keolis_praktischonthejob; user, 2026-12-12: "drive between towns in title"; its 4 reviewed such videos
            # all split by hand between the two towns)
@@ -10499,7 +10518,10 @@ def drive_title(title, description):
     # ... also one part of a title split at bars: "Перник - София (Интер Експо Център) 9.12.2025 | Pernik - Sofia
     # 9.12.2025" (D99O0Ax-1pM, thedrivingzone_v4i; user, 2026-12-07: "drive between 2 towns, with highway stretch in
     # the middle", proposed as Sofia all through)
-    for part in [title] + (re.split(r'\s*\|\s*', title) if '|' in title else []):
+    # ... also without hashtags after it and a drive word before it: "Vožnja Ilijaš  - Vogošća #dashcam #driving"
+    # (CjXkbtscBjM, ndriversa; user, 2026-12-13: "drive between 2 towns in title"; "Vožnja" was the start's name)
+    core = re.sub(r'^(?i:vo[žz]nja|put)\s+', '', re.sub(r'(?:\s+#[\w-]+)+\s*$', '', title))
+    for part in [core, title] + (re.split(r'\s*\|\s*', title) if '|' in title else []):
         m = BARE_PAIR.match(part)
         # ... or a bare hyphen, as HYPHEN_DRIVE: both towns of the mapping, the two together none ("Turbe-Travnik mart
         # 2018", kWJjAmgBvVs; user, 2026-12-10: "drive between 2 towns in title", proposed as Turbe all through)
@@ -10508,8 +10530,9 @@ def drive_title(title, description):
             m = h
         # (a part needs a day's date after it, not in brackets: "Omaha - Nebraska | USA" and streets of a city,
         # "Prelungirea Ghencea - Bulevardul Ghencea | Bucuresti", have none; nor countries, "Bulgaria - Greece")
-        if m and part != title and (any(title_countries(x) for x in (m[1], m[2]))
-                                    or not DOTTED_DATE.search(re.sub(r'\([^)]*\)', ' ', part[m.end(2):]))):
+        # (nor a town and its country after the hashtags are taken out: "Oslo - Norway #shorts")
+        if m and part != title and (any(title_countries(x) for x in (m[1], m[2])) or part != core
+                                    and not DOTTED_DATE.search(re.sub(r'\([^)]*\)', ' ', part[m.end(2):]))):
             continue
         if m and not {w.lower() for w in f'{m[1]} {m[2]}'.split()} & DASH_NOT_PLACE \
                 and not MONTH_WORD.search(f'{m[1]} {m[2]}') and not any(ordinary(x.split()[0]) for x in (m[1], m[2])) \
