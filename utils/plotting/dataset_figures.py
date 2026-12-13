@@ -1893,8 +1893,10 @@ def _locality_population(locality, person, flag):
     loc = locality.filter(pl.col("population_locality") > 0, pl.col(person) > 0)
     if loc.height > 2:
         rho = loc.select(pl.corr("population_locality", person, method="spearman")).item()
+        # SVG, not WebGL: px.scatter turns to WebGL past 1,000 points, and the static export draws none of them
+        # (mini's dataset page, 2026-12-13: 10,005 localities, an empty PNG)
         fig = px.scatter(loc.to_pandas(), x="population_locality", y=person, color="continent", hover_name="hover",
-                         log_x=True, log_y=True, opacity=0.7, **CONTINENT_STYLE,
+                         log_x=True, log_y=True, opacity=0.7, render_mode="svg", **CONTINENT_STYLE,
                          labels={"population_locality": "Population of locality (log scale)",
                                  person: "Pedestrians per minute (log scale)", "continent": ""})
         fig.update_traces(hovertemplate=RATE_LINE.replace("PLACE", "y") + hover.TEMPLATE)
