@@ -2412,6 +2412,9 @@ def propose(sig, p=PARAMS):
     for a, b, r in clock_speedups(sig):
         keep[int(a * FPS):int(b * FPS)] = False
         notes.append(f'sped up {a:.0f}-{b:.0f}s: the time stamp in the picture runs {r:.1f}x faster than the video')
+    for a, b, r in clock_slowdowns(sig):
+        keep[int(a * FPS):int(b * FPS)] = False
+        notes.append(f'slowed down {a:.0f}-{b:.0f}s: the time stamp in the picture runs at {r:.2f}x the video')
     # ... and where the GPS overlay moves faster than a car (user, 2026-10-18: "add the speed and jump checks")
     for a, b, v in gps_speedups(sig):
         keep[int(a * FPS):int(b * FPS)] = False
@@ -5139,6 +5142,21 @@ def clock_speedups(sig, rate=1.3, steps=3):
     fast = (dc / dt >= rate) & (dc / dt <= 20)
     return [(float(c[a, 0]), float(c[b, 0]), float(np.median(dc[a:b] / dt[a:b])))
             for a, b in _runs(fast) if b - a >= steps]
+
+
+def clock_slowdowns(sig, rate=0.75, steps=3):
+    """[(start s, end s, rate)] where the time stamp in the picture runs 0.2 to `rate` times as fast as the video for
+    `steps` readings in a row: slowed-down footage, as unreal as sped up (user, 2026-12-14: "check for sped up and
+    slowed down segments"). A frozen clock (a still) or one read wrong reads 0 or wild, not a steady 0.2-0.75: of the
+    18,316 analysed mapping videos' and 23,468 scanned videos' clocks, 2 ran this slow over the whole video."""
+    c = np.asarray(sig.get('clock', np.zeros((0, 2)))).reshape(-1, 2)
+    if len(c) < steps + 1:
+        return []
+    dt = np.maximum(np.diff(c[:, 0]), 1e-6)
+    dc = (np.diff(c[:, 1]) + 43200) % 86400 - 43200
+    slow = (dc / dt >= 0.2) & (dc / dt <= rate)
+    return [(float(c[a, 0]), float(c[b, 0]), float(np.median(dc[a:b] / dt[a:b])))
+            for a, b in _runs(slow) if b - a >= steps]
 
 
 GPS_REACH_KM = 300  # a track this far from every locality the batch may be in has its signs misread
