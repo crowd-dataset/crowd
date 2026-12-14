@@ -12873,6 +12873,20 @@ def told_countries(title):
     return out
 
 
+def _big_city(loc, df):
+    """Whether (locality, state, country) is a mapping locality of METRO_POP people or more."""
+    m = (df['locality'] == loc[0]) & (df['country'] == loc[2]) & (df['population_locality'] >= METRO_POP)
+    return bool(m.any())
+
+
+def before_route(title):
+    """The title before its route ("from A to B", "Driving A to B": FROM_TO's first match), where a city it names
+    holds the route ("Ho Chi Minh 4K Scooter Driving, From Ben Thanh Market to Vinhomes"); a name after it is often
+    the route's own (TubEzdvSrmo's "Lái xe từ Sheraton tới": Damascus)."""
+    starts = [m.start() for r in FROM_TO if (m := r.search(title))]
+    return title[:min(starts)] if starts else title
+
+
 def locate_now(p, df, home, sig_path=None, meta=None, boilerplate=frozenset()):
     """The locality of a just-proposed video from its title: split along its route for a drive between towns, else the
     one town its title names, else its chapters (split at them when they name several), else its description
@@ -12927,6 +12941,17 @@ def locate_now(p, df, home, sig_path=None, meta=None, boilerplate=frozenset()):
                           and (loc := _title_locality(area.group(1), df))), None):
             e['locality'], e['guessed'] = list(loc), True
             p['note'] = f"{p['note']}; locality {loc[0]}: the title's route is in it".lstrip('; ')
+        # ... or the one city the title names before its route, when the route's ends are no towns: "Ho Chi Minh 4K
+        # Scooter Driving, From Ben Thanh Market to Vinhomes" (wJtl_nIhO8U; user, 2026-12-14: "city in title"). A
+        # city of METRO_POP or more only: of 400 approved route titles, a town anywhere outside the route took 166
+        # right and 22 wrong ("Sheraton" Damascus, "Harbour Bridge" Bratislava), 6 of them big cities
+        elif any(r.search(title) for r in FROM_TO) and len(
+                hits := {tuple(loc): ph for loc, ph in title_places(before_route(title), df, home)}) == 1 \
+                and _big_city(next(iter(hits)), df):
+            (loc, phrase), = hits.items()
+            e['locality'], e['guessed'] = list(loc), True
+            why = f"locality {loc[0]} from where '{phrase}' is (the route's ends are no towns)"
+            p['note'] = f"{p['note']}; {why}".lstrip('; ')
     es = p.get('entries') or []
     # (not on a motorway's drive: its labels are a map's or the signs' places ahead, heP1o2HEadk)
     if meta and len(es) == 1 and not es[0].get('locality') and not p.get('route') and sig_path \
