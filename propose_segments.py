@@ -10526,14 +10526,56 @@ BRACKET_PAIR = re.compile(rf"\(\s*({_DESC_PLACE})\s+(?:to|→|->)\s+({_DESC_PLAC
 SERIES_PAIR = re.compile(rf"^[^|–—]*?\(\s*\d+\s*\.?\s*\)\s*[-–—]\s*({_LIST_PLACE})\s+[-–—]\s+({_LIST_PLACE})\s*$")
 
 
+# a bus line's title whose ends are written as its stops: "Lijn 161 Deventer station - Zwolle Hessenpoort (m.i.v.
+# 21-02-2021)" (cIrX9TlF4DE, proposed as Zwolle all through), "Lijn 170 Twello - 't Harde station", "Lijn 30 Hoogeveen
+# -Hardenberg", "Lijn 43 Apeldoorn-Arnhem", "Lijn 660 Holten, Scholengemeenschap - Deventer station"
+# (keolis_praktischonthejob; user, 2026-12-15: "bus drives between 2 towns or inside of one town"); without "Lijn"
+# ("C1 Dedemsvaart - Nunspeet", "105 Arnhem - Barneveld") only on a bus channel's (BUS_LINE_CHANNELS): elsewhere such a
+# number is a road's or a date's ("M4 Matuzići - Jelah", "28 Sept 2025 - BMW X1 driver's ego ...")
+BUS_TITLE = re.compile(r"^(?:(?P<word>(?i:lijn|line|linie|ligne|linea|línea|buslijn|buslinie|bus))\s*[A-Z]?\d{1,4}"
+                       r"[A-Za-z]?|[A-Z]\d{1,2}|\d{2,3})(?:\s+(?i:en)\s+(?i:lijn\s*)?\d{1,4})?:?\s+"
+                       r"(?P<a>[^-–—|()]+?)(?P<dash>\s+[-–—]\s*|\s*[-–—]\s+|-)(?P<b>[^-–—|()]+?)"
+                       r"(?:\s+(?i:via|vv)\b.*|\s*\(.*)?$")
+BUS_STOP_WORDS = re.compile(r"\b(?i:station|stadion|centrum|cs|busstation)\b")
+# words before a town's own name in it ("Den Helder", "'t Harde", "Nieuw Vennep") and joins inside it ("Egmond aan
+# Zee", "Bergen op Zoom", "Hoek van Holland"; not "de": "Veenendaal de Klomp" is a stop in Veenendaal)
+_BUS_LEAD = (r"(?:(?:'[ts]|[Dd]en|[Dd]e|[Hh]et|St\.?|Sint|Sankt|Nieuw|Oud|Oude|Groot|Klein|Bad|Le|La|Les|San|Santa)"
+             r"\s+)?")
+_BUS_JOIN = r"(?:\s+(?:aan|op|am|an|bij|ter|ten|van|upon|sur)(?:\s+(?:de|den|der|het))?\s+[{0}][\w'’.-]*)?"
+
+
+def _bus_end(piece):
+    """The town of a bus stop's name in a line's title, its first word: "Deventer station" Deventer, "station
+    Zwolle" Zwolle, "Zwolle Hessenpoort" Zwolle, "'t Harde station" 't Harde, "Veenendaal de Klomp" Veenendaal,
+    "Holten, Scholengemeenschap" Holten, "Egmond aan Zee" (a stop's own name after it is none of OpenStreetMap's:
+    "Arnhem Kleefse Waard", "Purmerend Tramplein")."""
+    piece = BUS_STOP_WORDS.sub(' ', re.sub(r',.*', '', piece))
+    m = re.match(rf"\s*({_BUS_LEAD}[{CAPITALS}][\w'’.-]*{_BUS_JOIN.format(CAPITALS)})(?![\w'’.-])", piece)
+    return m[1] if m else None
+
+
+def bus_title_ends(title, channel=None):
+    """(A, B) of a bus line's title between two stops (BUS_TITLE), else None."""
+    m = BUS_TITLE.match(title or '')
+    if not m or not (m['word'] or channel in BUS_LINE_CHANNELS) or not (a := _bus_end(m['a'])) \
+            or not (b := _bus_end(m['b'])):
+        return None
+    # a bare hyphen joins one name ("Wilkes-Barre") unless both are towns of the mapping, as in HYPHEN_DRIVE
+    if m['dash'] == '-' and not (a.lower() in _all_mapping_names() and b.lower() in _all_mapping_names()):
+        return None
+    return a, b
+
+
 TITLE_PARTS = re.compile(r'\s+[-–—|]\s+|,\s+|\s*\|\s*')  # a title's parts: between dashes, bars and commas
 
 
-def drive_title(title, description):
+def drive_title(title, description, channel=None):
     """What names a drive "from A to B": the title, else the first of the description's first DRIVE_LINES lines that
     does ("Location: Minokamo to Yaotsu,Gifu,Japan" under "Drive in Japan | Rain Sounds Therapy", qBRUPhoFeTQ;
     "Driving from Kani to Shintabisokobashi (Yaotsu),Gifu,Japan", UtxD2cN4iTo; user, 2026-10-19)."""
     title = title or ''
+    if ends := bus_title_ends(title, channel):
+        return f'from {ends[0]} to {ends[1]}'
     if any(r.search(english_states(title)) for r in FROM_TO):
         return title
     # ... with its emoji and flags taken out: "🚗 TĂLMACIU to CISNĂDIOARA 🇷🇴 | Rural Transylvania" (fw3zM-XDdkM; user,
@@ -10654,7 +10696,7 @@ def multi_city(meta, df, home=None):
     """Why a video, by its title or chapters, drives through more than one locality, else None: a drive from one
     town to another, to or away from a town, or chapters naming two or more localities (user, 2026-10-13: single
     cities first, these after everything else)."""
-    title = drive_title(meta.get('title'), meta.get('description'))
+    title = drive_title(meta.get('title'), meta.get('description'), meta.get('channel_id'))
     if between_towns(title, df, home):
         return 'a drive from one town to another'
     # ... also with one end not found: held back is only later, not left out (wfq-d9YMXgI "Mzuzu to Nkhatabay",
@@ -13522,7 +13564,7 @@ def process_channel(url, country, out_dir, pause_s=15, limit=None, download=True
                 print(f'[{n}/{len(ids)}] analysing {vid} {meta["title"][:60]}')
                 if (meta.get('duration') or 0) > 2 * 3600:  # run_channels.py waits longer for its silence
                     print(f'  long video: {int(meta["duration"]) // 60} min')
-                drive = drive_title(meta['title'], meta.get('description'))
+                drive = drive_title(meta['title'], meta.get('description'), meta.get('channel_id'))
                 signs = not light and (any(r.search(english_states(drive)) for r in FROM_TO)
                                        or bool(town_sign_country(meta['title'], country)))  # town_sign_split
                 analyse_video(vid, out_dir, meta, signs=signs, keep=True, triage=None if light else (meta, plan),
@@ -13731,7 +13773,7 @@ def process_channel(url, country, out_dir, pause_s=15, limit=None, download=True
         locality = title_city(meta['title'], guess, df)
         locality = far_district(meta['title'], locality, df) or town_before(meta['title'], locality, df) or locality
         touched.append(vid)
-        dt = drive_title(meta['title'], meta.get('description'))
+        dt = drive_title(meta['title'], meta.get('description'), meta.get('channel_id'))
         if not any(r.search(english_states(dt)) for r in FROM_TO) and analysed and (shown := screen_drive(sig_path)):
             dt = shown
         # chapters that are the legs of a drive name its ends: "Road to Whitby" by "Saltburn-by-the-Sea to Loftus"
