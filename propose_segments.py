@@ -6854,6 +6854,11 @@ def tag_country(meta):
     return found[0] if len(found) == 1 and _name_key(name) in keys else None
 
 
+# the patterns title_countries makes for each country, compiled once: re's own cache holds 512, fewer than these, so
+# each call compiled them all again (0.3 s a title; 50 on a review page, 2026-12-15)
+_country_rx = functools.lru_cache(maxsize=None)(re.compile)
+
+
 def title_countries(title):
     """The countries of the mapping a title names, not inside a US state's name: "New Jersey" is not Jersey,
     "Atlanta, Georgia" not the country."""
@@ -6871,22 +6876,22 @@ def title_countries(title):
     # ... also in capitals ("DRIVING in MOSCOW: South-Eastern Okrug, RUSSIA", t0H4dB4tsVA; user, 2026-10-17), not in
     # lower case: a turkey, china, a jordan
     # (not Ireland in "Northern Ireland": an alias of the United Kingdom)
-    found = [c for c in COUNTRIES if re.search(rf"{'(?<!Northern )(?<!NORTHERN )' if c == 'Ireland' else ''}"
-                                               rf'\b(?:{re.escape(c)}|{re.escape(c.upper())})\b', title)]
+    found = [c for c in COUNTRIES if _country_rx(rf"{'(?<!Northern )(?<!NORTHERN )' if c == 'Ireland' else ''}"
+                                                 rf'\b(?:{re.escape(c)}|{re.escape(c.upper())})\b').search(title)]
     # ... and by the everyday name where the mapping writes another (Io1qs4lQmS4: "GIRESUN, Turkey" is in Türkiye;
     # user, 2026-10-17); not in a place's or a thing's name ("Turkey Run", "Turkey Creek" are US places), but before
     # any other word ("Turkey Drive: Serik to Antalya" looked for Serik near Tehran and found Sevan, Armenia:
     # UuMi2CWMUtI; user, 2026-10-29)
     found += [c for alias, c in COUNTRY_ALIASES.items() if c not in found
               and any(not ALIAS_NAMED_BEFORE.search(title[:m.start()]) and not ALIAS_NAMED_AFTER.match(title[m.end():])
-                      for m in re.finditer(rf"\b(?:{re.escape(alias)}|{re.escape(alias.upper())})\b", title))]
+                      for m in _country_rx(rf"\b(?:{re.escape(alias)}|{re.escape(alias.upper())})\b").finditer(title))]
     # a flag emoji names its country (OoOwyF8-T24: "Warsaw's Most Beautiful Bike Route 4K 🇵🇱" is no Warsaw, NY)
     flags = [chr(ord(a) - 0x1F1E6 + 65) + chr(ord(b) - 0x1F1E6 + 65)
              for a, b in re.findall('([\U0001F1E6-\U0001F1FF])([\U0001F1E6-\U0001F1FF])', title)]
     found += [c for c in COUNTRIES if c not in found and _iso2(c) in flags]
     # ... or a hashtag does: "Derry Raod Mississauga #canada #automobile #ontario" (zyu3kdvagkQ; user, 2026-10-29)
     found += [c for c in COUNTRIES if c not in found
-              and re.search(rf"#{re.escape(c.replace(' ', ''))}\b", title, re.IGNORECASE)]
+              and _country_rx(rf"#{re.escape(c.replace(' ', ''))}\b", re.IGNORECASE).search(title)]
     # ... else a region of a country of the mapping after a comma names it (see title_region)
     if not found and not pr and (c := title_region(title)):
         found = [c]
@@ -6923,10 +6928,13 @@ def _regions(_mtime_ns):
                     name = re.sub(r'\s*\[.*', '', _fold(sub.name)).strip()
                     countries.setdefault(_name_key(name), {})[c] = name
     names = {}
+    # (once, not for each region: rebuilt in the loop it took 27 s, at each page load after an Apply changed the
+    # mapping: tastetravelal7050's review page timed out, 2026-12-15)
+    mapped_keys = {_name_key(x) for x in mapped}
     for key, cs in countries.items():
         (c, name), = cs.items() if len(cs) == 1 else ((None, None),)
         if c and len(key) > 2 and not REGION_COMPASS.fullmatch(name) \
-                and key not in {_name_key(x) for x in mapped} \
+                and key not in mapped_keys \
                 and all(lc == c for lc, _, _ in where.get(key, ())):
             names[key] = (name, c)
     alts = '|'.join(re.escape(n) for n, _ in sorted(names.values(), key=lambda x: -len(x[0])))
