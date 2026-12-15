@@ -130,10 +130,10 @@ function goPort(p) {
  this mapping, unpushed reviews included (rebuilt nightly) ·
  <a href="#" onclick="goPort(8773);return false">Add a video</a>: the add_video form, into mapping-pavlo.csv
  (Merge mapping-name &amp; push adds them to mapping.csv)</p>
-{% if health | selectattr('ok') | list %}
+{% if machines %}
 <p class="load" title="load over the last 30 min: green busy, amber medium, red low">
-{%- for w in health if w.ok and not w.same %}{% if not loop.first %} · {% endif %}<span title="{{ w.what }}">
-{{- w.machine if w.wide else w.host }}
+{%- for w in machines %}{% if not loop.first %} · {% endif %}<span title="{{ w.what }}">
+{{- w.machine }}
 {%- if w.pct is not none %} {{ w.kind }} <b class="{{ w.level }}">{{ w.pct }}%</b>
 {%- else %}: {{ w.short }}{% endif %}</span>
 {%- endfor %}</p>{% endif %}
@@ -357,19 +357,27 @@ def index():
     except (OSError, ValueError):
         health = []
     # "GPU 34%" -> one short coloured figure (user, 2026-10-13: on one line, high and low at a glance)
-    loaded = set()
     for w in health:
         m = re.match(r'(GPU|CPU) (\d+)%$', w.get('what', ''))
         w['kind'], w['pct'] = (m.group(1), int(m.group(2))) if m else (None, None)
-        # a load is the machine's, and so is a pause (wsl_yield.py pauses both workers of win5090): shown once, under
-        # its name, not again for its second worker (lin5080b, wsl5090b; user, 2026-10-19 and 2026-10-20)
         w['machine'] = sync_workers.place(w['host'])[0]
-        w['wide'] = m is not None or w.get('what', '').startswith(('paused', 'resting'))
-        w['same'] = w['wide'] and w['machine'] in loaded
-        if w['wide']:
-            loaded.add(w['machine'])
-        w['level'] = None if not m else 'hi' if w['pct'] >= 60 else 'mid' if w['pct'] >= 30 else 'lo'
         w['short'] = w['what'] if w.get('what', '').startswith('resting') else w.get('what', '').split(':')[0]
+    # one entry a machine, not a worker (user, 2026-12-15: "don't show individual workers, just machines"; a load
+    # and a pause were already the machine's, 2026-10-19): its load if a worker is busy, else a rest or pause, else
+    # what its first worker does; each worker's state in the entry's tooltip. Problems stay listed by worker.
+    machines = {}
+    for w in health:
+        if w.get('ok'):
+            machines.setdefault(w['machine'], []).append(w)
+    shown = []
+    for name, ws in machines.items():
+        busy = max((w for w in ws if w['pct'] is not None), key=lambda w: w['pct'], default=None)
+        held = next((w for w in ws if w.get('what', '').startswith(('resting', 'paused'))), None)
+        top = busy or held or ws[0]
+        shown.append(dict(machine=name, kind=top['kind'], pct=top['pct'], short=top['short'],
+                          level=None if top['pct'] is None else 'hi' if top['pct'] >= 60
+                          else 'mid' if top['pct'] >= 30 else 'lo',
+                          what='\n'.join(f"{w['host']}: {w['what']}" for w in ws)))
     # approved, never applied, nothing left to decide: Apply forgotten, or its answer lost in an outage (user,
     # 2026-10-20); its page open or not (DrivingShetland's open page hid it: user, 2026-10-24); a batch with videos
     # still to decide is in the list above
@@ -397,8 +405,8 @@ def index():
     # ... and those with the most re-offered videos to check first (user, 2026-12-02: "which one is best to check
     # next"); a batch for later stays last, one being analysed again just before it
     batches.sort(key=lambda b: (b['name'] in later, b['name'] in waits, -rechecked.get(b['name'], (0,))[0]))
-    return render_template_string(PAGE, batches=batches, done=done, health=health, cookies=cookies,
-                                  unapplied=unapplied, added=load_added(), hm=day_time)
+    return render_template_string(PAGE, batches=batches, done=done, health=health, machines=shown,
+                                  cookies=cookies, unapplied=unapplied, added=load_added(), hm=day_time)
 
 
 # batches whose open videos were offered again after a fix ({batch: {"videos": [...], "why": "..."}}; user,
