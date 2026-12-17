@@ -238,11 +238,12 @@ def main():
     except (OSError, ValueError):
         failed = {}
     status = dict(started=time.time(), state='starting', queue=0, downloaded=0, failed=0, current=None, drive=None,
-                  until=None, reserve_gb=reserve, recent=[], failures=[], todo=[])
+                  until=None, reserve_gb=reserve, recent=[], failures=[], todo=[], missing=[])
     try:  # the downloads and failures logged before a restart stay
         with open(STATUS) as f:
             before = json.load(f)
-        status.update(recent=before.get("recent", [])[:RECENT], failures=before.get("failures", [])[:RECENT])
+        status.update(recent=before.get("recent", [])[:RECENT], failures=before.get("failures", [])[:RECENT],
+                      missing=before.get('missing', []))  # since when each drive is missing, too
     except (OSError, ValueError):
         pass
     while True:
@@ -252,6 +253,10 @@ def main():
             counts.update((d, v) for d, v in now.items() if d not in missing)
             if not args.dry_run:
                 save_known(counts)
+                since = {m['path']: m['since'] for m in status['missing']}
+                report(status, drives, missing=[dict(path=d, why=why, since=since.get(d, time.time()),
+                                                     videos=len(counts[d]) if d in counts else None)
+                                                for d, why in missing.items()])
             if [d for d in missing if d not in counts]:  # never seen: what it holds would be downloaded again
                 log('waiting an hour, videos not visible in: ' + '; '.join(f'{d} ({why})' for d, why in gone))
                 if args.dry_run or args.once:
