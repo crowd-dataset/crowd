@@ -612,11 +612,16 @@ function goPort(p) {
   onsubmit="return confirm('Stop the video downloader? A running download is lost (Resume starts it again).')">
   <button title="end it; cron does not start it again until Resume">⏹ Stop</button></form>{% endif %}
   {% if d.control %}<span class="st {{ d.control }}">{{ d.control }}</span>{% else %}
-  <span class="st {{ 'working' if d.state == 'downloading' else
+  <span class="st {{ 'working' if d.state.startswith('downloading') else
   'idle' if d.state == 'idle' else 'blocked' }}">{{ d.state }}</span>{% endif %}</span></div>
  {% if d.control %}<div class="small" style="color:var(--link)">{{ d.control }} from this page: Resume to go on
   </div>{% endif %}
  {% if d.until %}<div class="small muted">until {{ hm(d.until) }}</div>{% endif %}
+ {% for m in d.missing or [] %}<div class="prob" style="margin-top:6px"><b>{{ m.path.split('/')[3]
+  if m.path.startswith('/media/') else m.path }} is missing</b> since {{ hm(m.since) }} ({{ m.why }}):
+  {% if m.videos is not none %}its {{ m.videos }} videos of the last look count as downloaded, and the videos added
+  to the mapping last go first until it is back{% else %}its videos were never seen, so nothing is downloaded until
+  it is back{% endif %}</div>{% endfor %}
  <div class="row" style="margin-top:8px"><a href="downloads/todo"><b>{{ d.queue }}</b> videos to download</a>
   · <a href="downloads/done">downloaded</a>{% if d.rate %} ·
   {{ '%.0f'|format(d.rate) }} videos/h (last 3 h) · about {{ dur(d.eta) }} left{% endif %}</div>
@@ -633,10 +638,10 @@ function goPort(p) {
  {% for r in d.drives %}<div class="small" style="margin-top:6px">
   {{ r.path.split('/')[3] if r.path.startswith('/media/')
   else r.path }}{% if r.path == d.drive %} <b>· filling</b>{% endif %}{% if not r.mounted %}
-  <span class="prob">not mounted</span>{% endif %} <span class="muted">{{ r.free_gb }} GB free of {{ r.total_gb }}
-  (down to {{ d.reserve_gb }})</span></div>
+  <span class="prob">not mounted</span></div>{% else %} <span class="muted">{{ r.free_gb }} GB free of
+  {{ r.total_gb }} (down to {{ d.reserve_gb }})</span></div>
  <div class="bar"><i style="width:{{ (100 - 100 * r.free_gb / r.total_gb)|round(1) if r.total_gb else 0
-  }}%"></i></div>
+  }}%"></i></div>{% endif %}
  {% endfor %}
 </div>
 {% if d.recent %}<div class="card scroll"><div><table>
