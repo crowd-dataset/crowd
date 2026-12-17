@@ -10262,8 +10262,35 @@ COMMA_LIST = re.compile(rf"(?i:\b(?:drive|driving|road ?trip|drive tour|driving 
                         rf"({_LIST_PLACE}(?:\s*,\s*{_LIST_PLACE}){{2,}})")
 
 
+# ... or by en dashes without spaces, the rest of the title after a spaced dash: "Ideapark–Heinäsuo–Toijala – 4K",
+# "Toijala–Hämeenlinna – 4K" (qasrani; user, 2026-12-17: "drive between towns in title, like other videos in the
+# batch": all proposed as one town all through); a stop with its town after a comma is that town ("Toijala–Tori,
+# Valkeakoski", "VAAO, Valkeakoski–Toijala", "Toijala–Ideapark–COXA, Tampere"). A hyphen is no such dash: it joins one
+# name ("Wilkes-Barre")
+_EN_STOP = rf"{_LIST_PLACE}(?:,\s+{_LIST_PLACE})?"
+EN_DASH_STOPS = re.compile(rf"^\s*({_EN_STOP}(?:[–—]{_EN_STOP})+)\s*(?:$|\s[-–—|]\s)")
+
+
+def en_dash_stops(title):
+    """[places] of a title's head joined by en dashes without spaces (EN_DASH_STOPS), each stop's town after its
+    comma, else None: no word, number or country among them, two or more different ones. (Its letters composed:
+    qasrani's "Hämeenlinna" comes as "a" and a combining mark, which no word pattern takes for a letter.)"""
+    if not (m := EN_DASH_STOPS.match(unicodedata.normalize('NFC', title or ''))):
+        return None
+    # (the drive's own words after the last: "Dalican–Upi Scenic Drive | Steep Mountain Roads", l9VhYMScd_I)
+    items = [re.sub(r'(?:\s+(?i:scenic|mountain|coastal|night|morning|road|highway))*\s+(?i:drive|driving|road ?trip'
+                    r'|trip|ride)$', '', re.split(r',\s+', x)[-1].strip()) for x in re.split(r'[–—]', m[1])]
+    if any(re.search(r'\d', x) or ordinary(x.split()[0]) or _name_key(x) in _region_and_country_keys()
+           for x in items) or len({_name_key(x) for x in items}) < 2:
+        return None
+    return items
+
+
 def place_list(title):
-    """[places] a title lists as a drive's stops (PLACE_LIST), else None: no season, word or country among them."""
+    """[places] a title lists as a drive's stops (PLACE_LIST, EN_DASH_STOPS), else None: no season, word or country
+    among them."""
+    if (stops := en_dash_stops(title)) and len(stops) > 2:
+        return stops
     # a stop's note in brackets is no part of the list: "Donji Vakuf - Prusac (Ajvatovica) - Poriče (Bugojno) 2K,
     # regionalni put R481" (DD9UCz56lsU, djurobrzi7824; user, 2026-12-08: "drive between 2 towns per title",
     # proposed as Donji Vakuf with its countryside left out)
@@ -10603,7 +10630,7 @@ def drive_title(title, description, channel=None):
     if (m := BRACKET_PAIR.search(title)) and DRIVE_TITLE.search(title) \
             and not any(ordinary(x.split()[0].lower()) for x in m.groups()):
         return f'from {m[1]} to {m[2]}'
-    if stops := place_list(title):  # the first stop to the last (drive_via: the ones between)
+    if stops := place_list(title) or en_dash_stops(title):  # the first stop to the last (drive_via: the ones between)
         return f'from {stops[0]} to {stops[-1]}'
     if (m := SERIES_PAIR.search(title)) and not any(ordinary(x.split()[0]) for x in (m[1], m[2])):
         return f'from {m[1]} to {m[2]}'
