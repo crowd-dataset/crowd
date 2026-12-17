@@ -82,3 +82,10 @@ def test_unseen_waits_for_a_drive_that_dropped_off(tmp_path, monkeypatch):
     monkeypatch.undo()
     gone, _ = dv.unseen(['/media/nobody/not-a-drive-here/videos'], {})
     assert gone[0][1] == 'drive not mounted'
+
+
+def test_known_videos_kept_over_a_restart(tmp_path, monkeypatch):
+    monkeypatch.setattr(dv, 'KNOWN', str(tmp_path / '_output' / 'download_folders.json'))
+    assert dv.load_known() == {}  # never written: nothing known, so a missing drive still stops the downloads
+    dv.save_known({'/media/x/videos': {'b', 'a'}, '/media/y/videos': set()})
+    assert dv.load_known() == {'/media/x/videos': {'a', 'b'}, '/media/y/videos': set()}
