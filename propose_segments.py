@@ -5949,31 +5949,9 @@ SHAKE_DRIVE_TITLE = re.compile(
 SHAKE_DRIVE_TITLE_NOT = re.compile(r'(?i)walk|on foot|stroll|car free day|ferry|cruise')
 
 
-# ... nor a street's name before "Drive to": "VANCOUVER CANADA - VICTORIA DRIVE to COMMERCIAL & VENABLES STREET"
-# (lZnBjfhcbVs, freejazzvan; user, 2026-12-17: "walking video", the camera bobbing at a walker's step rate 79% of
-# its shake): "Drive to" after a name that is none of SHAKE_DRIVE_TITLE's kinds of drive, a street word in the six
-# words after it before the title's next part ("Summer Drive to Syracuse", "Riverside Drive to Airport Round about",
-# "Afternoon Drive from RP Soeroso Street to ...", "Dubai Drive in Downtown | Sarayat street" stay drives)
-_SHAKE_DRIVE_KINDS = {'night', 'scenic', 'city', 'pov', 'morning', 'evening', 'sunset', 'sunrise', 'downtown', 'rainy',
-                      'snowy', 'road', 'country', 'highway', 'mountain', 'coastal', 'relaxing', 'peaceful', 'quick',
-                      'short', 'long', 'late', 'early', 'test', 'the', 'a', 'my', 'our', 'and', 'to', 'from', 'of'}
-_SHAKE_STREET_WORDS = {'street', 'avenue', 'ave', 'boulevard', 'blvd'}  # ... and a street after it
-
-
 def shake_drive_title(title):
     """Whether the title says the video is a drive, against the camera's shake: see SHAKE_DRIVE_TITLE."""
-    title = title or ''
-    if SHAKE_DRIVE_TITLE_NOT.search(title):
-        return False
-    for m in SHAKE_DRIVE_TITLE.finditer(title):
-        before = re.search(r"([^\W\d_][\w'’.-]*)\s+$", title[:m.start()])
-        to = re.split(r'\s[-–—|]\s|[()|]', title[m.end():])[0]  # up to the title's next part
-        after = {w.lower().rstrip('.') for w in re.findall(r"[^\W\d_][\w'’.-]*", to)[:6]}
-        if re.fullmatch(r'(?i)drive\s+to', m[0]) and before and before[1][0].isupper() \
-                and before[1].lower() not in _SHAKE_DRIVE_KINDS and after & _SHAKE_STREET_WORDS:
-            continue  # "Victoria Drive to Commercial & Venables Street": from one street to another
-        return True
-    return False
+    return bool(SHAKE_DRIVE_TITLE.search(title or '')) and not SHAKE_DRIVE_TITLE_NOT.search(title or '')
 
 
 def video_reason(vid, out_dir, sig_path, meta, plan):
@@ -10840,6 +10818,15 @@ def _along(path, n):
     return [tuple(p[min(int(np.searchsorted(d, f)), len(p) - 1)]) for f in np.linspace(0, d[-1], n + 1)]
 
 
+STAND_IN_KM = 50  # a listed stop standing in for an end that is not found is this near the other end
+
+
+def _box(lat, lon, km):
+    """(south, west, north, east) of a square reaching km from (lat, lon)."""
+    deg = km / 111
+    return lat - deg, lon - deg, lat + deg, lon + deg
+
+
 def route_localities(title, df, home=None, max_km=None, map_path=None, via_names=None, stop_names=None,
                      link_points=None):
     """([(share of the drive where it starts, where it ends, locality)], the route for a map) along the car route
@@ -10927,13 +10914,27 @@ def route_localities(title, df, home=None, max_km=None, map_path=None, via_names
     if m_ends and all(_generic_end(x) for x in m_ends.groups()[:2]) \
             and (town := _title_locality(f'{written[:m_ends.start()]} {written[m_ends.end():]}', df)):
         return [(0.0, 1.0, town)], None
-    # a listed stop OpenStreetMap does not find ("Kostelec na Labem", mbmIaHfiARc): the drive from the next one
+    # a listed stop OpenStreetMap does not find ("Kostelec na Labem", mbmIaHfiARc): the drive from the next one,
+    # looked for within STAND_IN_KM of the other end when that is found ("Ideapark–Heinäsuo–Toijala – 4K", DvAtHuwfK2w:
+    # Ideapark is no place, and the only Heinäsuo OpenStreetMap has is by Salo, 97 km from Toijala; user, 2026-12-17)
+    # ... and an end that is no place at all, a shopping centre near the other end, is the town it lies in
+    # ("Ideapark–Heinäsuo–Toijala – 4K": the Ideapark mall in Lempäälä, 21 km from Toijala)
+    for i, (hit, loc, other, other_loc) in enumerate(((a, start, b, end), (b, end, a, start))):
+        if named_ends[i] and not (hit and loc) and other and other_loc \
+                and (p := _feature_near(named_ends[i], _box(other[4], other[5], STAND_IN_KM))) \
+                and _km(*other[4:6], *p) <= STAND_IN_KM \
+                and (h := _osm_reverse(round(p[0], 4), round(p[1], 4))):
+            hit, loc = (*h[:4], *p, 0.0, h[4]), _hit_locality(h, df, countries, p)
+            a, start = (hit, loc) if i == 0 else (a, start)
+            b, end = (hit, loc) if i == 1 else (b, end)
     vias = list(via_names or [])
     while vias and not (a and start):
-        if h := _osm_place(vias.pop(0), tuple(sorted(countries))):
+        near = (tuple(b[4:6]), STAND_IN_KM) if b and end else ()
+        if h := _osm_place(vias.pop(0), tuple(sorted(countries)), *near):
             a, start = h, _hit_locality(h, df, countries)
     while vias and not (b and end):
-        if h := _osm_place(vias.pop(), tuple(sorted(countries))):
+        near = (tuple(a[4:6]), STAND_IN_KM) if a and start else ()
+        if h := _osm_place(vias.pop(), tuple(sorted(countries)), *near):
             b, end = h, _hit_locality(h, df, countries)
     via_names = vias + list(stop_names or [])
     # ... unless both are localities of the mapping in one country, near each other: no namesake, the video is cut
@@ -10955,9 +10956,13 @@ def route_localities(title, df, home=None, max_km=None, map_path=None, via_names
         path = [[round(x, 5), round(y, 5)] for x, y in map_path[::max(1, len(map_path) // 300)]]
     else:
         via = _road_via(road, tuple(a[4:6]), tuple(b[4:6])) if (road := named_road(title)) else None
-        # the stops a title lists between its ends (place_list), each found within 100 km of the start, in order
+        # the stops a title lists between its ends (place_list), each found within 100 km of the start, in order,
+        # and not far off the way: at most twice as far round as straight on, plus STAND_IN_KM (the only Heinäsuo
+        # OpenStreetMap has is 98 km south of Lempäälä's Ideapark, 77 km from Toijala: DvAtHuwfK2w was routed
+        # through Urjala; user, 2026-12-17)
         codes = tuple(sorted(countries))
-        stops = tuple(h[4:6] for name in via_names or () if (h := _osm_place(name, codes, tuple(a[4:6]), 100)))
+        stops = tuple(h[4:6] for name in via_names or () if (h := _osm_place(name, codes, tuple(a[4:6]), 100))
+                      and _km(*a[4:6], *h[4:6]) + _km(*h[4:6], *b[4:6]) <= 2 * _km(*a[4:6], *b[4:6]) + STAND_IN_KM)
         stops += tuple(tuple(x) for x in (link_points or [])[1:-1])  # the linked route's own stops between
         points, path = _route(a[4:6], b[4:6], ((via,) if via else ()) + stops or None) or ([], None)
     locs = [start] + [_hit_locality(h, df, countries, (lat, lon))
