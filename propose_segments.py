@@ -5949,9 +5949,31 @@ SHAKE_DRIVE_TITLE = re.compile(
 SHAKE_DRIVE_TITLE_NOT = re.compile(r'(?i)walk|on foot|stroll|car free day|ferry|cruise')
 
 
+# ... nor a street's name before "Drive to": "VANCOUVER CANADA - VICTORIA DRIVE to COMMERCIAL & VENABLES STREET"
+# (lZnBjfhcbVs, freejazzvan; user, 2026-12-17: "walking video", the camera bobbing at a walker's step rate 79% of
+# its shake): "Drive to" after a name that is none of SHAKE_DRIVE_TITLE's kinds of drive, a street word in the six
+# words after it before the title's next part ("Summer Drive to Syracuse", "Riverside Drive to Airport Round about",
+# "Afternoon Drive from RP Soeroso Street to ...", "Dubai Drive in Downtown | Sarayat street" stay drives)
+_SHAKE_DRIVE_KINDS = {'night', 'scenic', 'city', 'pov', 'morning', 'evening', 'sunset', 'sunrise', 'downtown', 'rainy',
+                      'snowy', 'road', 'country', 'highway', 'mountain', 'coastal', 'relaxing', 'peaceful', 'quick',
+                      'short', 'long', 'late', 'early', 'test', 'the', 'a', 'my', 'our', 'and', 'to', 'from', 'of'}
+_SHAKE_STREET_WORDS = {'street', 'avenue', 'ave', 'boulevard', 'blvd'}  # ... and a street after it
+
+
 def shake_drive_title(title):
     """Whether the title says the video is a drive, against the camera's shake: see SHAKE_DRIVE_TITLE."""
-    return bool(SHAKE_DRIVE_TITLE.search(title or '')) and not SHAKE_DRIVE_TITLE_NOT.search(title or '')
+    title = title or ''
+    if SHAKE_DRIVE_TITLE_NOT.search(title):
+        return False
+    for m in SHAKE_DRIVE_TITLE.finditer(title):
+        before = re.search(r"([^\W\d_][\w'’.-]*)\s+$", title[:m.start()])
+        to = re.split(r'\s[-–—|]\s|[()|]', title[m.end():])[0]  # up to the title's next part
+        after = {w.lower().rstrip('.') for w in re.findall(r"[^\W\d_][\w'’.-]*", to)[:6]}
+        if re.fullmatch(r'(?i)drive\s+to', m[0]) and before and before[1][0].isupper() \
+                and before[1].lower() not in _SHAKE_DRIVE_KINDS and after & _SHAKE_STREET_WORDS:
+            continue  # "Victoria Drive to Commercial & Venables Street": from one street to another
+        return True
+    return False
 
 
 def video_reason(vid, out_dir, sig_path, meta, plan):
