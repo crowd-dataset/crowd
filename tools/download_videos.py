@@ -15,6 +15,11 @@ fails). Optional settings in config: "download_drives" (default: the folders of 
 the downloader).
 What it is doing goes to _output/download_status.json (with the videos still to download) and every download to
 _output/downloaded_videos.csv; the pipeline status page shows both (dashboards/).
+A drive that drops off does not stop it (user, 2026-12-17, after crowd-tue-2 dropped off): the videos it held at the
+last look (kept in _output/download_folders.json, so also over a restart) count as there, and until it is back the
+videos added to the mapping last are downloaded first, as they are the least likely to be on it. Only a drive whose
+videos were never seen still stops all downloads. After deleting most of a drive's videos on purpose, delete that
+file (the drive would count as missing, its old videos as there).
 """
 import argparse
 import csv
@@ -48,6 +53,7 @@ STATUS = os.path.join('_output', 'download_status.json')  # what it is doing, fo
 RECENT = 50               # downloads and failures kept in STATUS
 DONE = os.path.join('_output', 'downloaded_videos.csv')  # every download: time, video, title, MB, source, drive
 FAILED = os.path.join('_output', 'download_failed.json')  # when each failed video last failed, kept over restarts
+KNOWN = os.path.join('_output', 'download_folders.json')  # the videos each folder held at the last look
 
 
 def setting(name, default):
@@ -123,6 +129,23 @@ def unseen(folders, before):
         if on_drive(d) and len(held) >= 100 and len(lost) > len(held) / 2:
             gone.append((d, f'{len(vids)} videos, {len(held)} at the last look, {len(lost)} of them in no folder'))
     return gone, now
+
+
+def load_known():
+    """The videos each folder held at the last look ({} when never written)."""
+    try:
+        with open(KNOWN) as f:
+            return {d: set(v) for d, v in json.load(f).items()}
+    except (OSError, ValueError):
+        return {}
+
+
+def save_known(known):
+    """Write the videos each folder held at the last look (whole, so a reader never sees half a file)."""
+    os.makedirs(os.path.dirname(KNOWN), exist_ok=True)
+    with open(KNOWN + '.tmp', 'w') as f:
+        json.dump({d: sorted(v) for d, v in known.items()}, f)
+    os.replace(KNOWN + '.tmp', KNOWN)
 
 
 def on_drive(folder):
@@ -208,7 +231,7 @@ def main():
     per_hour, done_at = setting('download_per_hour', 30), []
     log(f'drives in order: {drives} (each until {reserve} GB is left); file server first: {use_ftp}')
     h = None
-    checked, todo, streak, wait, counts = 0.0, [], 0, BLOCKED_S, {}
+    checked, todo, streak, wait, counts, elsewhere = 0.0, [], 0, BLOCKED_S, load_known(), set()
     try:
         with open(FAILED) as f:
             failed = {v: t for v, t in json.load(f).items() if time.time() - t < RETRY_S}
@@ -225,20 +248,30 @@ def main():
     while True:
         if time.time() - checked >= CHECK_S or not todo:
             gone, now = unseen(list(folders) + list(drives), counts)
-            if gone:  # its videos would look missing and be downloaded again: wait until it is back
+            missing = dict(gone)
+            counts.update((d, v) for d, v in now.items() if d not in missing)
+            if not args.dry_run:
+                save_known(counts)
+            if [d for d in missing if d not in counts]:  # never seen: what it holds would be downloaded again
                 log('waiting an hour, videos not visible in: ' + '; '.join(f'{d} ({why})' for d, why in gone))
                 if args.dry_run or args.once:
                     return
                 report(status, drives, state='a drive is missing', current=None, until=time.time() + CHECK_S)
                 time.sleep(CHECK_S)
                 continue
-            counts.update(now)
-            checked, have = time.time(), present(list(folders) + list(drives))
+            elsewhere = set().union(*(counts[d] for d in missing))  # held by a drive that is not there now
+            checked, have = time.time(), present(list(folders) + list(drives)) | elsewhere
             todo = [v for v in mapping_videos() if v not in have and time.time() - failed.get(v, 0) > RETRY_S]
+            state = 'downloading' if todo else 'idle'
+            if missing:  # the newest first: the least likely to be on the missing drive without being seen there
+                todo.reverse()
+                state += ' (a drive is missing: newest videos first)'
+                log(f'not visible: {"; ".join(f"{d} ({why})" for d, why in gone)}; its {len(elsewhere)} videos of '
+                    'the last look count as there, newest mapping videos first')
             log(f'{len(todo)} videos to download')
             if not args.dry_run:
                 status['todo'] = todo  # the same list: the status file always has what is left
-                report(status, drives, queue=len(todo), state='downloading' if todo else 'idle', until=None)
+                report(status, drives, queue=len(todo), state=state, until=None)
             if args.dry_run:
                 for v in todo[:20]:
                     log(f'would download {v} to {target(drives, reserve)}')
@@ -250,7 +283,7 @@ def main():
             time.sleep(CHECK_S)
             continue
         vid = todo.pop(0)
-        if vid in present(list(folders) + list(drives)):  # main.py or someone else fetched it meanwhile
+        if vid in elsewhere or vid in present(list(folders) + list(drives)):  # main.py or someone fetched it
             continue
         folder = target(drives, reserve)
         if folder is None:
