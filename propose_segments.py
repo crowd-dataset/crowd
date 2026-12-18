@@ -4426,6 +4426,9 @@ CAPTION_STEP_S, CAPTION_MAX_S = 5, 360
 # second). Of the mapping's videos read so on 2026-10-22, 1,721 started in such a pop-up
 PROMO_TEXT = re.compile(r'(?i)subscri|suscr[ií]b|inscreva|abonnier|подпиш')
 PROMO_MAX_S = 40
+# ... and PROMO_TAIL_S more: a button shrinking to an icon, a small card OCR misses (of 8 checked 2026-12-18,
+# 7EL3KnYSr1o's "Susan Media" card stayed 2 s after the last second read with it)
+PROMO_TAIL_S = 2
 
 
 def promo_last(texts):
@@ -4444,7 +4447,7 @@ def promo_end(video_id, texts):
         return None
     fine = opening_texts(video_id, last + 1, last + CAPTION_STEP_S, step=1) or {}
     seen = [float(t) for t, x in fine.items() if any(PROMO_TEXT.search(str(w)) for w in x)]
-    return int(max(seen + [last])) + 1
+    return int(max(seen + [last])) + 1 + PROMO_TAIL_S
 
 
 def promo_cut(sig):
@@ -4457,7 +4460,7 @@ def promo_cut(sig):
     except ValueError:
         return 0
     last = promo_last(texts)
-    return 0 if last is None else int(last) + CAPTION_STEP_S
+    return 0 if last is None else int(last) + CAPTION_STEP_S + PROMO_TAIL_S
 
 
 CAPTION_FIRST_S = 30  # no caption read by then: none (PF094oAMKvU's misses its first frames, read at 0:33)
