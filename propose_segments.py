@@ -9716,7 +9716,11 @@ FROM_TO = (re.compile(r"\bfrom\s+(.+?)\s+to(?:wards?)?\s+(.+?)" + _END, re.I),
                       r"(?:\s+in\s+real\s*-?\s*time)?\s*[:|–-]?\s+"
                       r"(?!(?:to|back|home|down|up|through|thru|"
                       r"around|in|into|along|across|past|by|over|tour|on|at|the|my|our|a|out|with|all|"
-                      r"welcome|return|dusk|dawn|day|night|sunset|sunrise|morning|evening)\b)"
+                      r"welcome|return|dusk|dawn|day|night|sunset|sunrise|morning|evening|"
+                      # ... nor how it goes: "RiCHMOND BC Canada to VANCOUVER - Bike Ride to Arthur Laing Bridge" was
+                      # a drive from "Ride" (QxbOtQSmCcI, freejazzvan; user, 2026-12-18: "drive between Richmond and
+                      # Vancouver, not Calgary")
+                      r"ride|trip|journey|commute)\b)"
                       # ... with a note on the start in brackets: "Kansas City (Legends Outlets) to Lawrence, KS"
                       r"(" + _NAME + r")(?:\s*\([^)]*\))?\s+to\s+(.+?)" + _END, re.I),
            re.compile(r"^(?!(?:Welcome|Dusk|Dawn|Day|Night|Sunset|Sunrise|Morning|Evening|Sea)\b)"
