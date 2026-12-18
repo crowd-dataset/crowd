@@ -47,10 +47,13 @@ WORKERS = {'lin5080': 'queue phase 6 (channels added from the mapping) from the 
            'lin4080': 'queue phase 8 (light channels in full), then 6 (--refresh-only --phases 8,6 --first-phases 8)'}
 REMOTE = 'crowd-routine'       # the repository on each worker, relative to its home
 # a worker that is not REMOTE on the machine of its name: (ssh alias, folder)
+# lin5080c and lin5080d, on the hollgam account, moved from lin5080 (~/crowd-routine-3, -4) to the new machine
+# lin5080-2 with that account's cookies and their state (user, 2026-12-18: YouTube asked lin5080 to sign in); they
+# keep their names
 PLACES = {'lin5080b': ('lin5080', 'crowd-routine-2'), 'wsl5090b': ('wsl5090', 'crowd-routine-2'),
           'wsl5090c': ('wsl5090', 'crowd-routine-3'), 'wsl5090d': ('wsl5090', 'crowd-routine-4'),
-          'wsl5090e': ('wsl5090', 'crowd-routine-5'), 'lin5080c': ('lin5080', 'crowd-routine-3'),
-          'lin5080d': ('lin5080', 'crowd-routine-4')}
+          'wsl5090e': ('wsl5090', 'crowd-routine-5'), 'lin5080c': ('lin5080-2', 'crowd-routine'),
+          'lin5080d': ('lin5080-2', 'crowd-routine-2')}
 
 
 def place(host):
