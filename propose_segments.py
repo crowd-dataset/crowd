@@ -2181,6 +2181,9 @@ def propose(sig, p=PARAMS):
         notes.append(f'montage of highlights 0-{end}s (a cut every second or two)')
     elif (end := montage_end(sig)) is not None:  # a hint: in most channels early cuts are something else
         notes.append(f'possible montage of highlights 0-{end}s: check where the drive starts')
+    if (end := promo_cut(sig)):  # see PROMO_TEXT
+        keep[:end * FPS] = False
+        notes.append(f'a subscribe button over the opening 0-{end}s')
     sat = sig.get('saturation')
     if (sat is not None and len(sat) and sig.get('skips') is not None and 'spread' in sig
             and sat[0] > max(p['intro_saturation'], p['intro_saturation_ratio'] * np.median(sat))):
@@ -4415,6 +4418,48 @@ def montage_label(video_id, end, frames=4):
 
 # the opening read every this many seconds, at most this far in ("Coming Up Next" over 3:41 of i2NS-u3bqqM, 2026-10-22)
 CAPTION_STEP_S, CAPTION_MAX_S = 5, 360
+# a subscribe button put over the drive's opening (relaxingnaturewavessounds: "Welcome Eugene Walk Tour & Driving",
+# then an animated SUBSCRIBE button and bell to 0:14-0:19; user, 2026-12-17: "parts of opening sequence were not
+# filtered out and are in data", 2026-12-18: "audit other videos for such starting scenes"): text of it read in the
+# opening up to PROMO_MAX_S, in under half of its frames read (a badge kept on all along is no opening), cuts the
+# start to the second after it (opening_texts' frames every CAPTION_STEP_S; promo_end reads that gap again every
+# second). Of the mapping's videos read so on 2026-10-22, 1,721 started in such a pop-up
+PROMO_TEXT = re.compile(r'(?i)subscri|suscr[ií]b|inscreva|abonnier|подпиш')
+PROMO_MAX_S = 40
+
+
+def promo_last(texts):
+    """The last second of the opening's texts ({second: [texts]}) that shows a subscribe pop-up, else None."""
+    texts = {float(t): x for t, x in (texts or {}).items()}
+    hits = [t for t, x in texts.items() if any(PROMO_TEXT.search(str(w)) for w in x)]
+    if not hits or max(hits) > PROMO_MAX_S or len(hits) * 2 >= len(texts):
+        return None
+    return max(hits)
+
+
+def promo_end(video_id, texts):
+    """The second the opening's subscribe pop-up is gone (see PROMO_TEXT), read every second after its last
+    sighting in texts; None without one."""
+    if (last := promo_last(texts)) is None:
+        return None
+    fine = opening_texts(video_id, last + 1, last + CAPTION_STEP_S, step=1) or {}
+    seen = [float(t) for t, x in fine.items() if any(PROMO_TEXT.search(str(w)) for w in x)]
+    return int(max(seen + [last])) + 1
+
+
+def promo_cut(sig):
+    """Where the drive starts after a subscribe pop-up over its opening (promo_end, else from the saved opening
+    texts: the next frame read after it), else 0."""
+    if float(sig.get('promo_end', 0)) > 0:
+        return int(float(sig['promo_end']))
+    try:
+        texts = json.loads(str(sig['screen_text'])) if 'screen_text' in sig else {}
+    except ValueError:
+        return 0
+    last = promo_last(texts)
+    return 0 if last is None else int(last) + CAPTION_STEP_S
+
+
 CAPTION_FIRST_S = 30  # no caption read by then: none (PF094oAMKvU's misses its first frames, read at 0:33)
 # the corners where a caption sits, small (_DpauJdKxV0: "In this video..." in italics at the bottom left, which a
 # read of the whole frame misses over a busy street): each read alone, enlarged, its white letters black on white
@@ -5883,6 +5928,7 @@ def analyse_video(video_id, out_dir, meta=None, signs=False, keep=False, triage=
         cap = int(sig['labelled_montage'])
         if cap and (after := clip_intro(path, meta.get('duration'), work_dir, max_s=30, start=cap)):
             sig['labelled_montage'] = np.array(after, float)
+        sig['promo_end'] = np.array(promo_end(video_id, texts) or 0, float)  # see PROMO_TEXT
         # a map of the drive in the opening, else in the outro: d0euWDDFVUY's Google Maps route at 40:16 (user,
         # 2026-11-04: "such maps can be used to derive accurate route")
         outro = float(sig['outro_start'])
