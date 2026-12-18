@@ -15032,11 +15032,13 @@ background:#fff;color:#222;font-size:13px;cursor:pointer}
   <button class="small stop" onclick="rejectVideo(this)"
           title="reject every segment of this video">Reject video</button>
   <button class="small" data-video="{{ p.video }}" onclick="markSpedUp(this)"
-          title="the footage plays faster than real time: rejects this video; two such videos reject the channel"
+          title="{{ 'marked sped up: click to unmark (its rejected segments open again)' if p.sped_up else
+                 'the footage plays faster than real time: rejects this video; two such videos reject the channel' }}"
           >{{ '⏩ Sped up ✓' if p.sped_up else '⏩ Sped up' }}</button>
   <button class="small" data-video="{{ p.video }}" onclick="markGhosts(this)"
-          title="scenes joined with a dissolve (people or cars fade out mid-picture): rejects this video; two such
-                 videos reject the channel">{{ '👻 Ghosts ✓' if p.ghosts else '👻 Ghosts' }}</button>
+          title="{{ 'marked with ghosts: click to unmark (its rejected segments open again)' if p.ghosts else
+                 'scenes joined with a dissolve (people or cars fade out mid-picture): rejects this video; two such '
+                 'videos reject the channel' }}">{{ '👻 Ghosts ✓' if p.ghosts else '👻 Ghosts' }}</button>
   {% for t in (p.removed_splits or []) | unique | sort %}<button class="small" data-video="{{ p.video }}"
     data-at="{{ t }}" onclick="putSplitBack(this)" title="split the segment that contains {{ '%d:%02d' % (t // 60,
     t % 60) }} there again (a split removed earlier)">↺ split at {{ '%d:%02d' % (t // 60, t % 60) }}</button>
@@ -15935,7 +15937,8 @@ async function markVideo(btn, what, label) {
   const out = await res.json();
   if (out.rejects_channel) alert(`${out.marked} videos of this channel are marked ${label}: the fetcher rejects ` +
                                  'the channel before its next batch, and the sheet will say Rejected.');
-  // the marked video leaves the page: go on with the next video's first undecided segment
+  if (!out.on) { reloadKeepingPlace(btn.dataset.video, 0); return; }  // unmarked: its segments open again
+  // the marked video stays on the page, marked, until the Apply: go on with the next video's first undecided segment
   const next = nextOpen(btn.closest('.video').querySelector('tr.seg') || btn, true);
   reloadKeepingPlace(next ? next.dataset.video : null, next ? +next.dataset.start : 0);
 }
@@ -16342,6 +16345,9 @@ def review(plan_path, port=None):
         # "don't show videos that I rejected previously"); ?rejected=1 shows those not past an Apply yet
         rejected = {v for v, ss in segs.items() if ss and all(s.get('decision') == 'reject' for s in ss)
                     and not all(s.get('done') for s in ss)} - applied
+        # ... but one marked sped up or with ghosts stays, marked, until the Apply (user, 2026-12-18: a drive to
+        # Ladysmith, cV4aZnaZj28, marked with ghosts by mistake had left the page with no way back)
+        rejected -= {p['video'] for p in plan if any(p.get(k) for k in REVIEW_MARKS)}
         if not request.args.get('rejected'):
             open_videos -= rejected
         approved_hidden = sum(s.get('decision') == 'approve' and not s.get('applied')
@@ -16840,7 +16846,9 @@ def review(plan_path, port=None):
     @app.route('/mark', methods=['POST'])
     def mark():
         """Mark a video sped up or with ghosts (REVIEW_MARKS) and reject what is left of it; two such videos
-        reject the channel (the fetcher checks before each batch)."""
+        reject the channel (the fetcher checks before each batch). A marked one marked again is unmarked, its
+        rejected segments open again (not one past an Apply): it stays on the page until the Apply for that (user,
+        2026-12-18), and the next sync takes the mark off its worker's plan too (sync_workers.sync)."""
         d = request.get_json()
         if d.get('what') not in REVIEW_MARKS:
             return jsonify(error='unknown mark'), 400
@@ -16848,14 +16856,20 @@ def review(plan_path, port=None):
         p = next((p for p in plan if p['video'] == d['video']), None)
         if p is None:
             return jsonify(error=stale), 409
-        p[d['what']] = True
+        on = not p.get(d['what'])
+        if on:
+            p[d['what']] = True
+        else:
+            p.pop(d['what'], None)
         for e in p.get('entries', []):
             for seg in e['segments']:
-                if not seg.get('applied'):
+                if on and not seg.get('applied'):
                     seg['decision'] = 'reject'
+                elif not on and seg.get('decision') == 'reject' and not seg.get('done'):
+                    seg.pop('decision')
         save(plan)
         n = sum(bool(q.get(d['what'])) for q in plan)
-        return jsonify(ok=True, marked=n, rejects_channel=n >= MARKED_REJECT)
+        return jsonify(ok=True, on=on, marked=n, rejects_channel=on and n >= MARKED_REJECT)
 
     @app.route('/vehicle', methods=['POST'])
     def vehicle():
