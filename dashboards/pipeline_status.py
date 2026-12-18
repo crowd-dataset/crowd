@@ -204,6 +204,14 @@ def load_accounts():
     return {k: a if isinstance(a, dict) else dict(email=a) for k, a in accounts.items()}
 
 
+# an account is keyed by its machine's ssh alias, or, for a second account on a machine, by any name with "host" (the
+# alias) and "workers" (those whose cookies.txt links to its file): lin5080-2 has hollgam for lin5080c/d and olena for
+# lin5080e/f (user, 2026-12-18)
+def account_of(worker, accounts):
+    """The key in accounts of the cookies a worker uses."""
+    return next((k for k, a in accounts.items() if worker in a.get('workers', ())), sw.place(worker)[0])
+
+
 # each machine's cookies file (ACCOUNTS) is checked every COOKIE_CHECK_S on that machine (they never leave it): a
 # signed-out file shows on this page and the hub before YouTube blocks a worker (wsl5090's lasted under a day three
 # times, 2026-11-24 to 11-27, and its workers waited 15 min some 22 times a night; user, 2026-11-28). The check fetches
@@ -218,11 +226,11 @@ r = o.open(urllib.request.Request('https://www.youtube.com/account', headers={'U
            timeout=30)
 print('out' if 'accounts.google.com' in r.geturl() else 'in')
 """
-signed = {}  # machine: (time checked, 'in' | 'out' | None when the check failed)
+signed = {}  # account key (load_accounts): (time checked, 'in' | 'out' | None when the check failed)
 
 
-def check_signed(alias, a):
-    path = f"{a.get('dir', sw.REMOTE)}/{a.get('file', 'cookies.txt')}"
+def check_signed(key, a):
+    alias, path = a.get('host', key), f"{a.get('dir', sw.REMOTE)}/{a.get('file', 'cookies.txt')}"
     if alias == 'mini':  # this machine
         cmd = [sys.executable, '-', os.path.expanduser(f'~/{path}')]
     else:
@@ -230,7 +238,7 @@ def check_signed(alias, a):
     try:
         r = subprocess.run(cmd, input=ACCOUNT_CHECK, capture_output=True, text=True, timeout=90, check=False)
         got = r.stdout.strip()
-        signed[alias] = (time.time(), got if got in ('in', 'out') else signed.get(alias, (0, None))[1])
+        signed[key] = (time.time(), got if got in ('in', 'out') else signed.get(key, (0, None))[1])
     except (subprocess.SubprocessError, OSError):
         pass
 
@@ -261,12 +269,12 @@ def cookies_needed(workers, downloads):
     (check_signed)."""
     accounts = load_accounts()
 
-    # machine: why it needs cookies; one warning a machine, its workers share its cookies (user, 2026-11-28)
+    # account: why it needs cookies; one warning an account, its workers share its cookies (user, 2026-11-28)
     whys = {}
     for w in workers:
         if w.get('state') == 'blocked' and w['problems'] and SIGN_IN.search(w['problems'][-1]['text']) \
-                and signed.get(sw.place(w['host'])[0], (0, None))[1] != 'in':
-            whys.setdefault(sw.place(w['host'])[0], []).append(f"YouTube asks {w['host']} to sign in")
+                and signed.get(account_of(w['host'], accounts), (0, None))[1] != 'in':
+            whys.setdefault(account_of(w['host'], accounts), []).append(f"YouTube asks {w['host']} to sign in")
     last = max((r['t'] for r in downloads.get('recent', [])), default=downloads.get('started', time.time()))
     if str(downloads.get('state', '')).startswith('paused') and time.time() - last > 2 * 3600:
         whys.setdefault(downloads['host'], []).append('the downloader is paused')  # then its Chrome login
@@ -275,13 +283,14 @@ def cookies_needed(workers, downloads):
             at = time.strftime('%H:%M', time.localtime(t))
             whys.setdefault(alias, []).append(f'its cookies file is signed out (checked {at})')
     out = []
-    for alias, why in whys.items():
+    for key, why in whys.items():
+        alias = (accounts.get(key) or {}).get('host', key)
         if alias in sw.ps.NO_YOUTUBE:  # it asks YouTube nothing itself: its cookies are not used (wsl5090, 2026-11-28)
             continue
-        a = accounts.get(alias) or {}
+        a = accounts.get(key) or {}
         f, d = a.get('file', 'cookies.txt'), a.get('dir', sw.REMOTE)
         link = f' && ln -sf {f} {d}/cookies.txt' if f != 'cookies.txt' else ''
-        out.append(dict(host=alias, alias=alias, account=masked(a.get('email')), file=f, why='; '.join(why),
+        out.append(dict(host=key, alias=alias, account=masked(a.get('email')), file=f, why='; '.join(why),
                         how=f"scp ~/Downloads/{f} {alias}:{d}/ && ssh {alias} 'chmod 600 {d}/{f}{link}'"))
     return out
 
@@ -940,6 +949,18 @@ def _check_cookies():
     signed['mini'] = (time.time(), 'in')  # signed in: YouTube refuses the account, new cookies would not help
     assert cookies_needed([dict(w, host='mini')], {}) == []
     signed.clear()
+    two = {'lin5080-2': dict(email='a@x'),
+           'lin5080e/f on lin5080-2': dict(email='b@x', host='lin5080-2', dir='crowd-routine-3', workers=['lin5080e'])}
+    real, globals()['load_accounts'] = load_accounts, lambda: two
+    try:
+        assert account_of('lin5080e', two) == 'lin5080e/f on lin5080-2' and account_of('lin5080c', two) == 'lin5080-2'
+        signed['lin5080e/f on lin5080-2'] = (time.time(), 'out')
+        c = cookies_needed([], {})
+        assert [(x['host'], x['alias']) for x in c] == [('lin5080e/f on lin5080-2', 'lin5080-2')], c
+        assert "lin5080-2:crowd-routine-3/" in c[0]['how'], c
+    finally:
+        globals()['load_accounts'] = real
+        signed.clear()
     r = parse_log(['14:22   [31/219] analysing a x', '14:24 YouTube asks to sign in: this machine rests from YouTube '
                    'until 15:24 (all its workers; a fresh cookies.txt helps)'], 1_000_000.0, 1_000_000.0)
     assert r['state'] == 'resting' and r['rest_until'] == '15:24', r
