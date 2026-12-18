@@ -5969,9 +5969,11 @@ def shake_drive_title(title):
         before = re.search(r"([^\W\d_][\w'’.-]*)\s+$", title[:m.start()])
         to = re.split(r'\s[-–—|]\s|[()|]', title[m.end():])[0]  # up to the title's next part
         after = {w.lower().rstrip('.') for w in re.findall(r"[^\W\d_][\w'’.-]*", to)[:6]}
-        if re.fullmatch(r'(?i)drive\s+to', m[0]) and before and before[1][0].isupper() \
+        if re.fullmatch(r'(?i)drive\s+(?:to|via)', m[0]) and before and before[1][0].isupper() \
                 and before[1].lower() not in _SHAKE_DRIVE_KINDS and after & _SHAKE_STREET_WORDS:
-            continue  # "Victoria Drive to Commercial & Venables Street": from one street to another
+            # "Victoria Drive to Commercial & Venables Street": from one street to another (lZnBjfhcbVs), "NANAIMO
+            # Street to VICTORIA Drive via EAST 35th Avenue" (Nl7yfAFSetw; user, 2026-12-18: "walking")
+            continue
         return True
     return False
 
@@ -6994,7 +6996,7 @@ VEHICLE_TITLE = [(3, re.compile('🏍')),
                  # says it"): 3 of 3 reviewed such titles approved as electric scooters
                  (6, re.compile(r'\b(?:e-?scooter|electric (?:kick )?scooter)s?\b', re.IGNORECASE)),
                  (4, re.compile(r'\b(?:bike (?:route|ride|tour|path|lane)s?|cycling|biking|cycle (?:ride|tour)|bicycle'
-                                r'|by bike|on (?:a|my) bike|e-?bike)\b', re.I)),
+                                r'|by bike|on (?:(?:a|my|the) )?bike|e-?bike)\b', re.I)),
                  (3, re.compile(r'\b(?:motorcycle|motorbike|motor bike|moped)s?\b', re.I)),
                  # "bus 22 ride", "bus Z13 ride", "by bus", "bus route" (YdIDmVIjOk4, 9Nr4xAUyJKI were cars from
                  # the channel's history; user, 2026-10-20): 22 of 24 reviewed such titles were set to bus
@@ -13886,7 +13888,10 @@ def process_channel(url, country, out_dir, pause_s=15, limit=None, download=True
                and (any(r.search(english_states(dt)) for r in FROM_TO) or chapter_legs(chs)) else {}),
             'entries': [{'locality': locality, 'guessed': locality is not None, 'segments': segments}],
             'vehicle_type': 0 if vt is None else vt, 'upload_date': meta['upload_date'], 'channel_id': ch,
-            'note': '; '.join(filter(None, ['; '.join(notes), walk_batch(plan), vehicle_note])),
+            # no walk hint when the title names a vehicle: "Exploration on Bike" in freejazzvan, a batch of walks
+            # (cMmcDt65HQo; user, 2026-12-18: "bike in title")
+            'note': '; '.join(filter(None, ['; '.join(notes), None if title_vt is not None else walk_batch(plan),
+                                            vehicle_note])),
         })
         try:  # its locality at once, before it shows in an open review page (the full step follows after the batch)
             if early is None:
