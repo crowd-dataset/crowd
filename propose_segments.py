@@ -7224,7 +7224,18 @@ def _not_near(found, title, df):
            for r in df[['locality', 'state', 'country', 'population_locality']].itertuples(index=False)}
     near = [x for x in found if not pop.get(tuple(x[0]), 0) >= NEAR_CITY_POP  # (none known: NaN)
             and re.search(rf"\bnear\s+(?:the\s+)?{re.escape(x[1].split(',')[0])}\b", read, re.IGNORECASE)]
+    # ... and never a city from the island named after it, off that island (ISLAND_NOT_CITY)
+    found = [x for x in found if not any(re.search(rf'\b{re.escape(island)}\b', x[1], re.IGNORECASE)
+                                         and x[0][0] == city for island, city in ISLAND_NOT_CITY.items())]
     return [x for x in found if x not in near] or found
+
+
+# islands named after a city that is not on them: "Port McNeill BC Canada - … Town in Vancouver Island North" was
+# Vancouver from "Vancouver Island North" (gdlAwvmkyD4; cV4aZnaZj28 "Chemainus to Ladysmith … Vancouver Island Driving
+# Tour" too; user, 2026-12-18: "from another town as the title says"). Not every island: of 209 reviewed titles with
+# one, Hilton Head Island, Koh Samui Island, "George Town, … Cayman Islands" and "Ma'an Island Zhongshan" are their
+# town's
+ISLAND_NOT_CITY = {'Vancouver Island': 'Vancouver'}
 
 
 NEAR_CITY_POP = 250_000  # see _not_near
