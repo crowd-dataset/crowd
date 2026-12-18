@@ -393,7 +393,8 @@ HELPERS = ('mini', 'wsl5090', 'lin5080')
 # rests when refused (rest_machine), so mini's and lin5080's accounts serve only their own workers (user, 2026-12-12)
 NO_YOUTUBE = ('wsl5090',)
 HELPER_NAMES = {'TUE018178': 'mini', 'TUE055687': 'wsl5090', 'tue20234844-X870-AORUS-ELITE-WIFI7': 'lin5080',
-                'TUE036034': 'lin4080', 'user-System-Product-Name': 'lin5080-2'}
+                'TUE036034': 'lin4080', 'lin5080-2': 'lin5080-2',
+                'user-System-Product-Name': 'lin5080-2'}  # (its name until 2026-12-18)
 HELPER_DIR = '/tmp/crowd-helper'  # on the helper: one folder per call, deleted after its files are copied
 HELPED_PREFIX = 'crowd_helped_'  # the caller's folder of a whole copy fetched through one (_stream_file)
 HELPER_REST_S = 1800  # a helper YouTube asked to sign in too is skipped this long
