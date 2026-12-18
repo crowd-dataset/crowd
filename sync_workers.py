@@ -44,7 +44,10 @@ WORKERS = {'lin5080': 'queue phase 6 (channels added from the mapping) from the 
            # and one more on each of lin5080 and lin4080 (user, 2026-11-28); lin4080's with that machine's own
            # cookies (the downloader's account), in ~/crowd-routine there
            'lin5080d': 'queue phase 6, as lin5080 (--refresh-only --phases 6 --first-phases 6)',
-           'lin4080': 'queue phase 8 (light channels in full), then 6 (--refresh-only --phases 8,6 --first-phases 8)'}
+           'lin4080': 'queue phase 8 (light channels in full), then 6 (--refresh-only --phases 8,6 --first-phases 8)',
+           # two more on lin5080-2 with the olena account (user, 2026-12-18), its cookies in ~/crowd-routine-3 there
+           'lin5080e': 'queue phase 6, as lin5080 (--refresh-only --phases 6 --first-phases 6)',
+           'lin5080f': 'queue phase 6, as lin5080 (--refresh-only --phases 6 --first-phases 6)'}
 REMOTE = 'crowd-routine'       # the repository on each worker, relative to its home
 # a worker that is not REMOTE on the machine of its name: (ssh alias, folder)
 # lin5080c and lin5080d, on the hollgam account, moved from lin5080 (~/crowd-routine-3, -4) to the new machine
@@ -53,7 +56,8 @@ REMOTE = 'crowd-routine'       # the repository on each worker, relative to its 
 PLACES = {'lin5080b': ('lin5080', 'crowd-routine-2'), 'wsl5090b': ('wsl5090', 'crowd-routine-2'),
           'wsl5090c': ('wsl5090', 'crowd-routine-3'), 'wsl5090d': ('wsl5090', 'crowd-routine-4'),
           'wsl5090e': ('wsl5090', 'crowd-routine-5'), 'lin5080c': ('lin5080-2', 'crowd-routine'),
-          'lin5080d': ('lin5080-2', 'crowd-routine-2')}
+          'lin5080d': ('lin5080-2', 'crowd-routine-2'), 'lin5080e': ('lin5080-2', 'crowd-routine-3'),
+          'lin5080f': ('lin5080-2', 'crowd-routine-4')}
 
 
 def place(host):
