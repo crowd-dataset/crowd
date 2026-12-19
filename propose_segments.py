@@ -391,7 +391,10 @@ HELPERS = ('mini', 'wsl5090', 'lin5080')
 # through the helpers (user, 2026-11-28) until 2026-12-12, when YouTube refused mini and lin5080 while they fetched
 # for wsl5090's workers, an hour after a 2-hour rest: since then it asks YouTube only itself, without a login, and
 # rests when refused (rest_machine), so mini's and lin5080's accounts serve only their own workers (user, 2026-12-12)
-NO_YOUTUBE = ('wsl5090',)
+# ... and lin5080-2: YouTube signed out each of its three accounts within hours (hollgam 8 h, olena 2.5 h, a new one
+# 1.5 h; 2026-12-18/19) while lin4080, on the same address range, keeps its own; it does GPU work without YouTube
+# (user, 2026-12-19: "GPU work only"), its crowd workers paused
+NO_YOUTUBE = ('wsl5090', 'lin5080-2')
 HELPER_NAMES = {'TUE018178': 'mini', 'TUE055687': 'wsl5090', 'tue20234844-X870-AORUS-ELITE-WIFI7': 'lin5080',
                 'TUE036034': 'lin4080', 'lin5080-2': 'lin5080-2',
                 'user-System-Product-Name': 'lin5080-2'}  # (its name until 2026-12-18)
