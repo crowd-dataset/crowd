@@ -3791,6 +3791,11 @@ GPS_HEMI = re.compile(r'([NS])\s*(\d{1,2}[.,]\d{3,})\D{0,4}?([EW])\s*(\d{1,3}[.,
 # no position; user, 2026-12-19: "gps overlay was not used")
 GPS_DMS = re.compile(r"([NS])\s*(\d{1,2})\s*[°*º˚]\s*(\d{1,2})\s*['’′`*]?\s*(\d{1,2}(?:[.,]\d+)?)\W{0,4}?"
                      r"([EW])\s*(\d{1,3})\s*[°*º˚]\s*(\d{1,2})\s*['’′`*]?\s*(\d{1,2}(?:[.,]\d+)?)")
+# ... and as tesseract reads them without its digit list (_png_text's line along the bottom): "E" as "£", a ":" or a
+# space for the seconds' point, the minutes mark as "°" (maxdailydrive's MiVue: "N52°4'36.9", £4°20°8.07"",
+# "N52°2'51 0", £4°29'0:36""; 1e3yQC3x8rU, user, 2026-12-19: "gps overlay was not used")
+_DMS_LOOSE = r"(\d{1,3})°(\d{1,2})[°'’]\s?(\d{1,2})[.:, ](\d{1,2})\b"
+GPS_DMS_LOOSE = re.compile(rf"([NS]){_DMS_LOOSE}\"?[\s.,]{{0,3}}([EW£]){_DMS_LOOSE}")
 # ... and in degrees and decimal minutes, the hemisphere after each, in either order: "26°3.897'E,44°18.968'N"
 # (soferamator's dashcam, jMmmQqX66_c; user, 2026-11-04: "gps overlay is present"), OCR putting a space after the
 # point at times ("44°18. 882'N")
@@ -3841,6 +3846,12 @@ def _parse_gps(text):
         lat, lon = -lat if ns == 'S' else lat, -lon if ew == 'W' else lon
         if abs(lat) <= 90 and abs(lon) <= 180:
             return lat, lon
+    if (m := GPS_DMS_LOOSE.search(text or '')):
+        ns, d1, m1, s1, f1, ew, d2, m2, s2, f2 = m.groups()
+        if all(int(x) < 60 for x in (m1, s1, m2, s2)) and int(d1) <= 90 and int(d2) <= 180:
+            lat = int(d1) + int(m1) / 60 + float(f'{s1}.{f1}') / 3600
+            lon = int(d2) + int(m2) / 60 + float(f'{s2}.{f2}') / 3600
+            return -lat if ns == 'S' else lat, -lon if ew == 'W' else lon
     if (m := GPS_DM.search(text or '')) and {m[3], m[6]} in ({'N', 'E'}, {'N', 'W'}, {'S', 'E'}, {'S', 'W'}):
         (d1, m1, h1), (d2, m2, h2) = m.groups()[:3], m.groups()[3:]
         x, y = (int(d) + float(n.replace(',', '.').replace(' ', '')) / 60 for d, n in ((d1, m1), (d2, m2)))
@@ -3913,6 +3924,15 @@ def _png_text(png):
                                    'tessedit_char_whitelist=0123456789.,-:/NSEW '], input=strip,
                                   capture_output=True, timeout=120).stdout.decode(errors='ignore')
             text += '\n' + line
+    # ... and the bottom line without the digit list, which turns the degree and minute marks into digits or drops
+    # them ("N52°5'27.0"" read as "N52927.0"; GPS_DMS_LOOSE)
+    strip = subprocess.run(['ffmpeg', '-v', 'error', '-i', '-', '-vf',
+                            "crop=iw:ih*0.06:0:ih*0.94,scale=-2:100,format=gray,lut=y='if(gt(val\\,190)\\,0\\,255)'",
+                            '-f', 'image2pipe', '-vcodec', 'png', '-'], input=png, capture_output=True,
+                           timeout=60).stdout
+    if strip:
+        text += '\n' + subprocess.run(['tesseract', 'stdin', 'stdout', '--psm', '7'], input=strip,
+                                      capture_output=True, timeout=120).stdout.decode(errors='ignore')
     # yellow text in the bottom right corner (Car_fx9kn's MiVue: time, speed and position in two lines; the grey
     # threshold above loses it on a bright sky): yellow kept, enlarged 4 times
     strip = subprocess.run(['ffmpeg', '-v', 'error', '-i', '-', '-vf',
