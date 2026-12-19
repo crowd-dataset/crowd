@@ -9755,6 +9755,8 @@ _DASH_TOWN = rf"([{CAPITALS}][\w'’.-]*(?: [{CAPITALS}][\w'’.-]*){{0,3}})(?:\
 # 2026-11-13: "title shows drive between 2 localities"), "Aix en Provence", "Stratford upon Avon"
 _JOIN = r"(?:de|del|della|di|da|do|dos|das|du|des|la|le|les|el|en|sur|upon|am|an|im|y)"
 _NAME = r"[A-Z][\w'’.-]*(?: (?:" + _JOIN + r" )?[A-Z][\w'’.-]*){0,3}"  # a place's name in a drive's title
+# ... without dots or dashes in it, nor a word after it that ends it ("Orlando In Florida", "Limerick Part 2")
+_NAME_PLAIN = r"[A-Z][\w'’]*(?: (?:" + _JOIN + r" )?(?!(?:In|Part|From|To|And|Via|On|At)\b)[A-Z][\w'’]*){0,3}"
 # a channel's numbering before a title of the drive: "Video 984 Beachport To Robe SA - Part 2/2" (CYXz438Tojw,
 # travellingvikings; user, 2026-12-08: "drive between 2 towns in title")
 _SERIES_LEAD = r"(?:(?i:video|vid|episode|ep|day|vlog)\.?\s*#?\d+\s*[:.|–-]?\s+|#\d+\s*[:.|–-]?\s+)?"
@@ -9769,7 +9771,22 @@ _OPEN_PAIR = (r"(?:(?i:put|vo[žz]nja)\s+)?" + _DASH_TOWN + r"(?:\s+[-–—]\s+
 _COUNTRY_NAMES = '|'.join(sorted({re.escape(x) for x in [c.name for c in pycountry.countries]
                                   + [getattr(c, 'common_name', c.name) for c in pycountry.countries]
                                   + list(COUNTRY_ALIASES)}, key=len, reverse=True))
-FROM_TO = (re.compile(r"\bfrom\s+(.+?)\s+to(?:wards?)?\s+(.+?)" + _END, re.I),
+FROM_TO = (  # "Driving to B from A", its start A found first (group 1, in the look-ahead): "Driving to Burnaby BC
+           # Canada from Vancouver City - Smooth Summer Drive (West to East)" was from "Vancouver City - Smooth Summer
+           # Drive (West" (fo_WDVUU5dE; "Driving to PORT COQUITLAM from Vancouver Canada": C2X-SSUF8hc, freejazzvan;
+           # user, 2026-12-19: Vancouver offered for drives to other towns); not with "from A to C" after it ("Drive to
+           # Explore Binh Dai from Thoi Thuan to Binh Thang Ferry Station"), nor to a country or a state ("Driving To
+           # Canada From New York City")
+           re.compile(r"\b(?i:driv(?:e|ing)|cycl(?:e|ing)|bik(?:e|ing))\s+(?i:to)\s+"
+                      r"(?![^|]*?\b(?i:from)\b[^|]*?\s(?i:to)\s)"
+                      r"(?=[^|]*?\b(?i:from)\s+(?!(?i:" + _COUNTRY_NAMES + "|" + _STATE_NAMES + r")\b)("
+                      + _NAME_PLAIN + r"))(?!(?i:" + _COUNTRY_NAMES + "|" + _STATE_NAMES
+                      + r")\b)(" + _NAME_PLAIN + r")\s+(?i:from)\b"),
+           re.compile(r"\bfrom\s+(?!(?:city|town|village|place|coast|door|state|country|shore|east|west|north|"
+                      # ... not "from city to city" ("Burnaby to Vancouver BC Canada - Smooth driving from city to
+                      # city": xyxJhvduoo4), nor "from west to east" ("Driving in Riga, Latvia. Crossing the city from
+                      # west to east")
+                      r"south)\s+to\s)(.+?)\s+to(?:wards?)?\s+(.+?)" + _END, re.I),
            # without "from": "Driving Lincoln to Hickman, Nebraska" (yQbYiSKgB-I), "Ashland to Waterloo Drive Tour"
            # ... also "4K POV Drive: Fremont to Downtown Omaha, Nebraska" (iSMg2dH2uuA: a colon after the word)
            # ... and by bike ("Cycling Richmond to Vancouver", UEPl-VrHpr0)
@@ -9777,7 +9794,7 @@ FROM_TO = (re.compile(r"\bfrom\s+(.+?)\s+to(?:wards?)?\s+(.+?)" + _END, re.I),
            # user, 2026-10-21)
            re.compile(r"\b(?:driv(?:e|ing)|cruis(?:e|ing)|road ?trip|cycl(?:e|ing)|bik(?:e|ing))"
                       r"(?:\s+in\s+real\s*-?\s*time)?\s*[:|–-]?\s+"
-                      r"(?!(?:to|back|home|down|up|through|thru|"
+                      r"(?!(?:to|from|back|home|down|up|through|thru|"
                       r"around|in|into|along|across|past|by|over|tour|on|at|the|my|our|a|out|with|all|"
                       r"welcome|return|dusk|dawn|day|night|sunset|sunrise|morning|evening|"
                       # ... nor how it goes: "RiCHMOND BC Canada to VANCOUVER - Bike Ride to Arthur Laing Bridge" was
@@ -9874,7 +9891,14 @@ FROM_TO = (re.compile(r"\bfrom\s+(.+?)\s+to(?:wards?)?\s+(.+?)" + _END, re.I),
            re.compile(rf"(?<![\w'’])([{CAPITALS}][^\W\d_]+)['’](?i:n?[dt][ae]n)\s+([{CAPITALS}][^\W\d_]+)['’]"
                       r"(?i:[yn]?[ae])(?![\w'’])"),
            re.compile(r"\b(?:[Dd]esde|de)\s+(?:el |la )?(.+?)\s+(?:hasta|hacia|a|al)\s+(?:el |la )?(.+?)" + _END),
-           re.compile(r"^(?:el |la )?(.+?)\s+(?:hasta|hacia|a|al)\s+(?:el |la )?(.+?)" + _END))
+           re.compile(r"^(?:el |la )?(.+?)\s+(?:hasta|hacia|a|al)\s+(?:el |la )?(.+?)" + _END),
+           # "Driving in A to B" when nothing above matched: "Driving in Richmond BC Canada to Vancouver City - Dyke
+           # Road to No 2 Road" (MLeuhGMc8eI), "Driving In New York City To New Rochelle"; B a name before a dash, a
+           # bar or the title's end
+           # ... not in a country nor "In The Rain To The Gas Station"
+           re.compile(r"\b(?i:driv(?:e|ing)|cycl(?:e|ing)|bik(?:e|ing))\s+(?i:in)\s+(?!(?i:the\s|(?:"
+                      + _COUNTRY_NAMES + r")\b))(" + _NAME_PLAIN + r")\s+(?i:to)\s+(?!(?i:the)\s)(" + _NAME_PLAIN
+                      + r")(?=\s*(?:\s[-–—|]\s|\||$))"))
 MAJOR_TOWN_KM = 10    # a small place counts for the nearest bigger one this close
 SMALL_POP = 3000      # places of fewer inhabitants (and townships) count for a bigger one nearby
 MAX_KMH = 120         # no drive in a video covers more than this many km an hour as the crow flies
