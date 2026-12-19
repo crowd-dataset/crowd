@@ -156,3 +156,20 @@ def test_late_file_of_a_video_not_on_this_machine_gets_the_fetched_rate(tmp_path
     monkeypatch.setattr(fetch_rates, "fetch", fake_fetch)
     ac.fetch_missing_rates({("late", 0): {"video_id": "late", "from": "late_file"}}, {("late", 0): [object()]})
     assert ac.probe_video_info("late") == (30000 / 1001, None)
+
+
+def test_file_running_past_its_shortened_segment_keeps_the_exact_rate(tmp_path, monkeypatch):
+    # vid_0_30.csv was made for 0-120 s; the mapping now has 0-50 only (shortened), the video lasts 200 s. Its last
+    # frame (3600) is past the segment but within the video: the exact rate stays, not a guess from the name
+    from tools import apply_cuts as ac
+    header = "yolo-id,x-center,y-center,width,height,unique-id,frame-count,confidence"
+    (tmp_path / "vid_0_30.csv").write_text(header + "\n0,0.5,0.5,0.1,0.1,1,3600,0.9\n")
+    monkeypatch.setattr(ac, "RATES", {"vid": (30000 / 1001, 200.0)})
+    monkeypatch.setattr(ac, "_video_info_cache", {})
+    info = ac.build_csv_index([tmp_path])[("vid", 0.0)][0]
+    plan = {"video_id": "vid", "original_start": 0, "original_end": 50, "cut_times": []}
+    assert ac.resolve_true_fps(plan, info) == (30000 / 1001, "rates_file")
+    # more frames than the whole video at that rate: the rate is not taken
+    monkeypatch.setattr(ac, "RATES", {"vid": (30000 / 1001, 100.0)})
+    monkeypatch.setattr(ac, "_video_info_cache", {})
+    assert ac.resolve_true_fps(plan, info)[1] != "rates_file"

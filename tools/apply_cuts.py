@@ -482,11 +482,16 @@ def resolve_true_fps(plan, csv_info):
                 f"  video fps {video_fps:.3f} does not match file name fps "
                 f"{csv_info['fps_token']}; ignoring video"
             )
-        # the clip has duration x MoviePy's printed rate frames (29.81 for r = 29.807), a few more on a long clip
-        elif contradicts_frame_count(max_frame, duration, max(video_fps, round(video_fps, 2))):
+        # A file can run past its segment's end in the mapping: it was made before the segment was shortened, cut
+        # or had its start moved (the rows past the end are dropped when it is split). Only more frames than the
+        # rest of the video means a wrong rate. The clip has duration x MoviePy's printed rate frames (29.81 for
+        # r = 29.807), a few more on a long clip.
+        elif contradicts_frame_count(max_frame, max(duration, (video_duration or 0) - int(plan["original_start"])),
+                                     max(video_fps, round(video_fps, 2))):
+            room = max(duration, (video_duration or 0) - int(plan["original_start"]))
             print(
-                f"  video fps {video_fps:.3f} gives {expected_frames(duration, video_fps)} frames, but the CSV "
-                f"has frame {int(max_frame)}; ignoring video"
+                f"  video fps {video_fps:.3f} gives {expected_frames(room, video_fps)} frames to the end of the "
+                f"video, but the CSV has frame {int(max_frame)}; ignoring video"
             )
         else:
             return video_fps, ("rates_file" if plan["video_id"] in RATES else "video")
