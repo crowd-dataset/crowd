@@ -949,15 +949,16 @@ def _check_cookies():
     signed['mini'] = (time.time(), 'in')  # signed in: YouTube refuses the account, new cookies would not help
     assert cookies_needed([dict(w, host='mini')], {}) == []
     signed.clear()
-    two = {'lin5080-2': dict(email='a@x'),
-           'lin5080e/f on lin5080-2': dict(email='b@x', host='lin5080-2', dir='crowd-routine-3', workers=['lin5080e'])}
+    # two accounts on one machine (lin5080 here: lin5080-2, where it began, asks YouTube nothing since 2026-12-19)
+    two = {'lin5080': dict(email='a@x'),
+           'lin5080b on lin5080': dict(email='b@x', host='lin5080', dir='crowd-routine-2', workers=['lin5080b'])}
     real, globals()['load_accounts'] = load_accounts, lambda: two
     try:
-        assert account_of('lin5080e', two) == 'lin5080e/f on lin5080-2' and account_of('lin5080c', two) == 'lin5080-2'
-        signed['lin5080e/f on lin5080-2'] = (time.time(), 'out')
+        assert account_of('lin5080b', two) == 'lin5080b on lin5080' and account_of('lin5080', two) == 'lin5080'
+        signed['lin5080b on lin5080'] = (time.time(), 'out')
         c = cookies_needed([], {})
-        assert [(x['host'], x['alias']) for x in c] == [('lin5080e/f on lin5080-2', 'lin5080-2')], c
-        assert "lin5080-2:crowd-routine-3/" in c[0]['how'], c
+        assert [(x['host'], x['alias']) for x in c] == [('lin5080b on lin5080', 'lin5080')], c
+        assert "lin5080:crowd-routine-2/" in c[0]['how'], c
     finally:
         globals()['load_accounts'] = real
         signed.clear()
