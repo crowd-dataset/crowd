@@ -14789,6 +14789,10 @@ input.at { width: 56px; font-size: 13px; padding: 2px 4px; }
 .again { background: #fff3cd; color: #6b4e00; border-left: 4px solid #e0a800; padding: 4px 8px; margin: 4px 0;
          font-size: 13px; font-weight: 600; }
 #local-note { color: #b00; font-size: 13px; }
+#toast { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); z-index: 9999; max-width: 80%;
+         background: #333; color: #fff; padding: 8px 14px; border-radius: 6px; font-size: 13px; opacity: 0;
+         transition: opacity .3s; pointer-events: none; }
+#toast.on { opacity: 1; }
 .note .warn { color: #c62828; font-weight: 600; }
 .sheet { width: 640px; max-width: 100%; display: block; margin: 8px 0; }
 .townsign { display: flex; align-items: center; gap: 8px; margin: 4px 0 8px; }
@@ -15158,19 +15162,26 @@ function showYouTube() {
   document.getElementById('player').style.display = '';
 }
 function localNote(text) { document.getElementById('local-note').textContent = text; }
+function toast(text, ms = 6000) {  // a notice that goes by itself, no dialog to answer
+  let el = document.getElementById('toast');
+  if (!el) { el = Object.assign(document.createElement('div'), { id: 'toast' }); document.body.append(el); }
+  el.textContent = text;
+  el.classList.add('on');
+  clearTimeout(el.hideAt);
+  el.hideAt = setTimeout(() => el.classList.remove('on'), ms);
+}
 async function onYouTubeError(e) {
   const video = asked;
   if (!video || local.ready.has(video) || local.fetching.has(video)) return;
   const t = want && want.video === video ? want.t : 0;
   want = null;  // no more tries on YouTube
-  // only videos YouTube refuses get a copy: a browser where every video fails (headless Chrome gets error 150 for
-  // all) would fetch them all, so after 3 refusals in a row, nothing played between, ask first (user, 2026-11-01)
+  // only videos YouTube refuses get a copy; after 3 refusals in a row, nothing played between, it may be this
+  // browser (headless Chrome gets error 150 for all): said once in a notice, and the copy fetched all the same, not
+  // asked in a dialog (user, 2026-11-01: ask; 2026-12-19: "don't show alert message, but show a notification and
+  // just play it")
   if (++local.refused >= 3 && !local.askedAll) {
-    if (!confirm(`YouTube's player has refused ${local.refused} videos in a row here, which may be this browser `
-                 + `rather than the videos. Fetch a copy of ${video} to play anyway?`)) {
-      localNote(`YouTube will not play ${video} here (error ${e.data}): no copy fetched`);
-      return;
-    }
+    toast(`YouTube's player has refused ${local.refused} videos in a row here, which may be this browser rather `
+          + 'than the videos: fetching copies to play instead');
     local.askedAll = true;
   }
   local.fetching.add(video);
