@@ -3786,9 +3786,11 @@ GPS_EVERY_S = 30            # then one frame this often
 GPS_HEMI = re.compile(r'([NS])\s*(\d{1,2}[.,]\d{3,})\D{0,4}?([EW])\s*(\d{1,3}[.,]\d{3,})'
                       r'|(\d{1,2}[.,]\d{3,})\s*°?\s*([NS])\W{0,4}(\d{1,3}[.,]\d{3,})\s*°?\s*([EW])')
 # ... and in degrees, minutes and seconds (Car_fx9kn's MiVue: "N 24°22'25.2" E 120°35'20.4"", OCR losing the
-# minutes mark at times: "N 24°2240.2""; user, 2026-10-20)
-GPS_DMS = re.compile(r"([NS])\s*(\d{1,2})\s*[°*º˚]\s*(\d{2})\s*['’′`]?\s*(\d{1,2}(?:[.,]\d+)?)\W{0,4}?"
-                     r"([EW])\s*(\d{1,3})\s*[°*º˚]\s*(\d{2})\s*['’′`]?\s*(\d{1,2}(?:[.,]\d+)?)")
+# minutes mark at times: "N 24°2240.2""; user, 2026-10-20), minutes under 10 printed as one digit and the mark read
+# as "*" too: maxdailydrive's MiVue "N52°5'3.00"" read as "N52*5*3,00"" (1e3yQC3x8rU, The Hague to Zoetermeer, had
+# no position; user, 2026-12-19: "gps overlay was not used")
+GPS_DMS = re.compile(r"([NS])\s*(\d{1,2})\s*[°*º˚]\s*(\d{1,2})\s*['’′`*]?\s*(\d{1,2}(?:[.,]\d+)?)\W{0,4}?"
+                     r"([EW])\s*(\d{1,3})\s*[°*º˚]\s*(\d{1,2})\s*['’′`*]?\s*(\d{1,2}(?:[.,]\d+)?)")
 # ... and in degrees and decimal minutes, the hemisphere after each, in either order: "26°3.897'E,44°18.968'N"
 # (soferamator's dashcam, jMmmQqX66_c; user, 2026-11-04: "gps overlay is present"), OCR putting a space after the
 # point at times ("44°18. 882'N")
