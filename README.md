@@ -555,13 +555,13 @@ The code is open-source and free to use. It is aimed for, but not limited to, ac
   `cut_times.csv` stay in the top folder.
 - `figures/`: the figures of this README (PNG, HTML and, when made on purpose, EPS), and `figure_hashes.json`, which
   records what each file was made from, so that only changed figures are saved again (see
-  [Step 11](#step-11-run-the-scripts)); `readme/` and `screenshots/`: images of this README and of the figures.
+  [Step 11](#getting-started)); `readme/` and `screenshots/`: images of this README and of the figures.
 - `logs/`: records kept by the scripts (`traffic_index_log.csv`, appended by `tools/update_traffic_index.py`).
 - `archive/`: old files no code uses any more (`mappingsubmitted.csv`).
 - `tests/`: tests of the scripts.
 - `.github/workflows/`: the weekly refresh of the README statistics and figures (`dataset-figures.yml`) and the linter.
 
-Run the scripts with the virtual environment active (see [Step 11](#step-11-run-the-scripts)).
+Run the scripts with the virtual environment active (see [Step 11](#getting-started)).
 
 ## Getting started
 
@@ -569,7 +569,8 @@ Tested with **Python 3.12.13** and the [`uv`](https://docs.astral.sh/uv/) packag
 
 The project is configured to automatically select the appropriate PyTorch backend. On systems with a supported NVIDIA GPU and CUDA driver, `uv` installs a CUDA enabled version of PyTorch. If no supported GPU is detected, it automatically falls back to the CPU version.
 
-### Step 1: Install `uv`
+<details><summary><b>Step 1: Install <code>uv</code></b></summary>
+
 
 `uv` is a fast Python package and environment manager.
 
@@ -591,7 +592,10 @@ irm https://astral.sh/uv/install.ps1 | iex
 pip install uv
 ```
 
-### Step 2: Fix permissions if needed
+</details>
+
+<details><summary><b>Step 2: Fix permissions if needed</b></summary>
+
 
 In some environments, `uv` may need to create directories under:
 
@@ -613,7 +617,7 @@ If these directories were previously created by another user or with elevated pr
 error: failed to create directory ... Permission denied (os error 13)
 ```
 
-#### macOS / Linux
+**macOS / Linux:**
 
 ```bash
 mkdir -p ~/.local/share/uv
@@ -621,7 +625,7 @@ chown -R "$(id -un)":"$(id -gn)" ~/.local/share/uv
 chmod -R u+rwX ~/.local/share/uv
 ```
 
-#### Windows PowerShell
+**Windows PowerShell:**
 
 ```powershell
 New-Item -ItemType Directory -Force "$env:LOCALAPPDATA\uv"
@@ -629,7 +633,10 @@ New-Item -ItemType Directory -Force "$env:LOCALAPPDATA\uv"
 icacls "$env:LOCALAPPDATA\uv" /grant "$($env:UserName):(OI)(CI)F"
 ```
 
-### Step 3: Verify `uv`
+</details>
+
+<details><summary><b>Step 3: Verify <code>uv</code></b></summary>
+
 
 Check that `uv` is available:
 
@@ -637,14 +644,20 @@ Check that `uv` is available:
 uv --version
 ```
 
-### Step 4: Clone the repository
+</details>
+
+<details><summary><b>Step 4: Clone the repository</b></summary>
+
 
 ```bash
 git clone https://github.com/crowd-dataset/crowd.git
 cd crowd
 ```
 
-### Step 5: Install Python 3.12.13
+</details>
+
+<details><summary><b>Step 5: Install Python 3.12.13</b></summary>
+
 
 The project is tested with **Python 3.12.13**.
 
@@ -656,7 +669,10 @@ uv python install 3.12.13
 
 The repository contains a `.python-version` file so that `uv` can automatically select the correct Python version.
 
-### Step 6: Create the virtual environment
+</details>
+
+<details><summary><b>Step 6: Create the virtual environment</b></summary>
+
 
 Create a virtual environment in `.venv` using Python 3.12.13:
 
@@ -664,7 +680,10 @@ Create a virtual environment in `.venv` using Python 3.12.13:
 uv venv --python 3.12.13
 ```
 
-### Step 7: Activate the virtual environment
+</details>
+
+<details><summary><b>Step 7: Activate the virtual environment</b></summary>
+
 
 **macOS / Linux:**
 
@@ -684,7 +703,10 @@ source .venv/bin/activate
 .\.venv\Scripts\activate.bat
 ```
 
-### Step 8: Install the dependencies
+</details>
+
+<details><summary><b>Step 8: Install the dependencies</b></summary>
+
 
 Install the project dependencies from `pyproject.toml`:
 
@@ -710,7 +732,10 @@ No manual selection of a CUDA version should normally be required.
 
 > **Note:** Do not use `uv sync` for the initial installation if automatic PyTorch backend detection is required. Automatic `torch-backend` selection currently applies to the `uv pip` interface.
 
-### Step 9: Verify the PyTorch backend
+</details>
+
+<details><summary><b>Step 9: Verify the PyTorch backend</b></summary>
+
 
 Check which PyTorch backend was installed:
 
@@ -729,7 +754,10 @@ Device: NVIDIA GeForce RTX 5090
 
 On a machine without a supported GPU, `CUDA available` will be `False` and the CPU version of PyTorch will be used.
 
-### Step 10: Create `config` and `secret`
+</details>
+
+<details><summary><b>Step 10: Create <code>config</code> and <code>secret</code></b></summary>
+
 
 `mapping.csv` (the videos, segments and localities) is in the top folder of the repository. Copy the two templates in the top folder:
 
@@ -740,7 +768,10 @@ cp default.secret secret
 
 In `config`, set `data` to the folders that hold (or will hold) the YOLO output (`bbox/*.csv` in each), `videos` to the folders with the videos, and `mapping` to the mapping file (`mapping.csv`); the other parameters are described in [Configuration of project](#configuration-of-project). The scripts stop when there is no `config`. Fill in only the keys of `secret` you need ([The `secret` file](#the-secret-file)); the analysis needs none.
 
-### Step 11: Run the scripts
+</details>
+
+<details><summary><b>Step 11: Run the scripts</b></summary>
+
 
 Run the scripts from the top folder of the repository with the virtual environment active:
 
@@ -762,6 +793,7 @@ python -m tools.check_lists
 
 The tests run with `python -m pytest tests` (after `uv pip install pytest`); `tests/test_reject_segments.py` is a script run with `python tests/test_reject_segments.py` on the reviewing machine, as it needs its review plans. Some modules have a self-check: `python -m utils.core.parsing`, `python -m utils.plotting.map_labels`.
 
+</details>
 
 ### Configuration of project
 Configuration of the project needs to be defined in `config`; copy `default.config` to start. The scripts stop when `config` is missing or has fewer entries than `default.config`. Entries marked optional may be left out. The config file has the following parameters:
@@ -846,7 +878,8 @@ Which keys you need depends on what you run:
 | `youtube_api_key` | `propose_segments.py`, `add_video.py` | listing a channel's videos and their length, upload date and channel, without downloading them | see below |
 | `locationiq_api_key` | `propose_segments.py` | optional: faster place lookups (localities from titles, descriptions and chapters, and the towns along a drive "from A to B") | see below |
 
-#### Getting a YouTube Data API key
+<details><summary><b>Getting a YouTube Data API key</b></summary>
+
 The key is free; the default quota of 10,000 units a day covers several large channels (listing a channel's search results costs 100 units per 50 videos, video details 1 unit per 50 videos).
 
 1. Go to the [Google Cloud console](https://console.cloud.google.com/) and sign in with the Google account you want the key to belong to.
@@ -856,28 +889,40 @@ The key is free; the default quota of 10,000 units a day covers several large ch
 5. Recommended: click the new key → under **API restrictions** choose **Restrict key** → select **YouTube Data API v3** → **Save**, so the key cannot be used for anything else.
 6. Put the key in `secret` as `"youtube_api_key": "..."`.
 
-#### Getting a LocationIQ key (optional)
+</details>
+
+<details><summary><b>Getting a LocationIQ key (optional)</b></summary>
+
 `propose_segments.py` looks places up on OpenStreetMap: to guess a video's locality from a named place ("Al Khan Beach" is in Sharjah) and to split a drive "from A to B" into the towns along its route (about 25 lookups per such drive). Without a key it uses the public [Nominatim](https://nominatim.org) server, which allows one request a second and refuses requests for a while when a busy day goes over that. [LocationIQ](https://locationiq.com) runs the same OpenStreetMap search with a free key: 5,000 requests a day at two a second, with no payment details. With a key in `secret`, lookups go to LocationIQ; once its daily requests are used up, they fall back to the public server.
 
 1. Sign up for the free plan at [locationiq.com](https://locationiq.com) and confirm your email address.
 2. Open the dashboard's **Access Tokens** page and copy the token there.
 3. Put it in `secret` as `"locationiq_api_key": "..."`. Nothing else needs changing; running channel batches pick it up from their next chunk.
 
-#### Getting a GeoNames username
+</details>
+
+<details><summary><b>Getting a GeoNames username</b></summary>
+
 GeoNames is free; an account allows 10,000 requests a day and 1,000 an hour.
 
 1. Create an account at [geonames.org/login](https://www.geonames.org/login) and confirm your email address with the link GeoNames sends.
 2. Sign in and open your [account page](https://www.geonames.org/manageaccount). At the bottom, click **Click here to enable** the free web services. Requests are refused until this is done.
 3. Put your username (not your email address) in `secret` as `"geonames_username": "..."`.
 
-#### Getting a BEA API key
+</details>
+
+<details><summary><b>Getting a BEA API key</b></summary>
+
 The U.S. Bureau of Economic Analysis key is free and is used only for localities in the USA.
 
 1. Fill in your name and email address at [apps.bea.gov/API/signup](https://apps.bea.gov/API/signup/).
 2. BEA emails you the key (a 36-character code); click the activation link in that email.
 3. Put the key in `secret` as `"bea_api_key": "..."`.
 
-#### Getting a TomTom API key
+</details>
+
+<details><summary><b>Getting a TomTom API key</b></summary>
+
 The traffic index uses TomTom's Traffic Flow API (segment data). Its free tier allows 20,000 requests a month, with no payment details needed.
 
 1. Create an account at [developer.tomtom.com](https://developer.tomtom.com/) and confirm your email address.
@@ -886,26 +931,37 @@ The traffic index uses TomTom's Traffic Flow API (segment data). Its free tier a
 
 `tools/update_traffic_index.py` uses one request per locality and only queries localities where it is local daytime; requests beyond the free tier are refused unless payment details are added to the TomTom account.
 
-#### Getting a REST Countries API key
+</details>
+
+<details><summary><b>Getting a REST Countries API key</b></summary>
+
 `add_video.py` uses version 5 of the [REST Countries](https://restcountries.com) API, which needs a key. The free plan allows 1,000 requests a month, with no payment details.
 
 1. Sign up at [restcountries.com/sign-up](https://restcountries.com/sign-up) and confirm your email address.
 2. Create an API key in the dashboard and copy it.
 3. Put it in `secret` as `"restcountries_api_key": "..."`.
 
-#### Email settings
+</details>
+
+<details><summary><b>Email settings</b></summary>
+
 `main.py` can email you when a job finishes (`email_send`, `email_sender` and `email_recipients` in `config`). It connects to the SMTP server over SSL on port 465.
 
 - `email_smtp`: the SMTP server of your provider, e.g. `smtp.gmail.com` for Gmail.
 - `email_account`: the full email address you send from.
 - `email_password`: for Gmail, an **app password**, not your normal password. Turn on 2-Step Verification for the Google account, then create an app password at [myaccount.google.com/apppasswords](https://myaccount.google.com/apppasswords) and paste the 16 characters. Other providers have similar app passwords or use the account password.
 
-#### Getting a CARTO key (optional)
+</details>
+
+<details><summary><b>Getting a CARTO key (optional)</b></summary>
+
 The Mapbox-style maps (`mapbox_map_*`) use CARTO's free basemap, which shows a CARTO watermark. With a key, `maps.py` loads CARTO's basemap tiles with the key instead.
 
 1. Create an account at [carto.com](https://carto.com).
 2. In the CARTO Workspace, create an API access token under **Developers → Credentials** and copy it.
 3. Put it in `secret` as `"carto_api_key": "..."`.
+
+</details>
 
 ## Example of YOLO output for a video with dashcam footage
 
