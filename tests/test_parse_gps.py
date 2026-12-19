@@ -15,6 +15,10 @@ cases = {
     'N:51,.8796 W:2.2013 7 - - 16-10-2026 08:40:06': (51.8796, -2.2013),
     'N:51.8798 W:2. 1963': (51.8798, -2.1963),
     'N: 3 of 12, E: 2 x': None,
+    # tesseract's slips without the digit list: "£" for E, ":" or a space for the point, "°" for the minutes mark
+    '15:04:58 26km/h N52°4\'36.9", £4°20°8.07" MiVue 886': (52 + 4 / 60 + 36.9 / 3600, 4 + 20 / 60 + 8.07 / 3600),
+    '102km/h N52°2\'51 0", £4°29\'0:36" MiVue 886': (52 + 2 / 60 + 51 / 3600, 4 + 29 / 60 + 0.36 / 3600),
+    '100km/h N52°3\'27.0", £4°23184" MiVue 886': None,
     # degrees, minutes and seconds (MiVue): the minutes mark lost, and one-digit minutes with it read as "*"
     # (1e3yQC3x8rU, 2026-12-19)
     'N 24°22\'25.2" E 120°35\'20.4"': (24 + 22 / 60 + 25.2 / 3600, 120 + 35 / 60 + 20.4 / 3600),
