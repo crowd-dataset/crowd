@@ -15,6 +15,11 @@ cases = {
     'N:51,.8796 W:2.2013 7 - - 16-10-2026 08:40:06': (51.8796, -2.2013),
     'N:51.8798 W:2. 1963': (51.8798, -2.1963),
     'N: 3 of 12, E: 2 x': None,
+    # degrees, minutes and seconds (MiVue): the minutes mark lost, and one-digit minutes with it read as "*"
+    # (1e3yQC3x8rU, 2026-12-19)
+    'N 24°22\'25.2" E 120°35\'20.4"': (24 + 22 / 60 + 25.2 / 3600, 120 + 35 / 60 + 20.4 / 3600),
+    'N 24°2240.2" E 120°3520.4"': (24 + 22 / 60 + 40.2 / 3600, 120 + 35 / 60 + 20.4 / 3600),
+    'N52*5*3,00" E4*2044,3" MVue 886': (52 + 5 / 60 + 3 / 3600, 4 + 20 / 60 + 44.3 / 3600),
     '10.6686\n\x0c\n1.6482': None,  # the end of one line and a cut-off number on the next
     '': None,
 }
