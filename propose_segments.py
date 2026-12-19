@@ -8252,6 +8252,18 @@ def word_alone(word):
     return word.lower() in NOT_PLACE_ALONE and word.lower() not in _all_mapping_names()
 
 
+def _generic(name):
+    """The words of a name that are no place's (NOT_PLACE), but for a settlement word at its end (SETTLEMENT_TAIL):
+    "Whistler Village" has none."""
+    words = name.lower().split()
+    if len(words) > 1 and words[-1] in SETTLEMENT_TAIL:
+        words.pop()
+    return set(words) & NOT_PLACE
+
+
+SETTLEMENT_TAIL = {'village', 'town', 'city'}  # see _generic
+
+
 def place_phrases(text, limit=4):
     """Runs of capitalised words in a title or description that may name a place, longest first: "Al Khan
     Beach" from "Beautiful Sun Rise at Al Khan Beach, unedited sounds". Hashtags and links are skipped."""
@@ -8348,9 +8360,11 @@ def place_phrases(text, limit=4):
     # the state or country named that way comes along: it says where to look for the name ("New York" itself
     # is no run of the words above, "New" being no place word)
     # "Coram in Suffolk, New York": the town before " in " is named that way too, ahead of the county after it
+    # ... also with a settlement word at its end: "Whistler Village in British Columbia, Canada" is in Whistler, a
+    # word too and so no run of its own (g8rvLUDhOd8 was Delta from a hotel's sign; user, 2026-12-19: "town in title")
     with_state += [x for x, y in re.findall(rf"\b({word}(?: {word}){{0,3}}) in ({word}(?: {word}){{0,3}})\s*,\s*"
                                             rf"[A-Z][\w'’]*(?: [A-Z][\w'’]*){{0,2}}", text)
-                   if not set(x.lower().split()) & NOT_PLACE]  # not "Driving" in "Driving in Brooklyn, New York"
+                   if not _generic(x)]  # not "Driving" in "Driving in Brooklyn, New York"
     # the region may run on into the title ("Independence, Missouri Driving Tour"): its longest start that is one
     for x, y in re.findall(rf"\b({word}(?: {word}){{0,3}})\s*,\s*([A-Z][\w'’]*(?: [A-Z][\w'’]*){{0,2}})", text):
         region = next((r for k in range(len(y.split()), 0, -1)
@@ -9110,6 +9124,12 @@ def place_localities(phrases, df, home=None, seat=False, lead=False):
     # Ontario, and "Ontario Canada" no place of its own (as the best-known name it made Waterloo be looked for near
     # it: nuq-dJSAitI, "WATERLOO Downtown Driving Tour 4K Ontario Canada"; YwLuJ8ElslE; user, 2026-10-30)
     phrases = [x for p in phrases for x in _state_country_split(p, states, df)]
+    # ... and a name and a state of a country the text names elsewhere: "Mannville Alberta. Village. Driving Tour in
+    # Canada" is Mannville in Alberta, which a channel at home in Vancouver did not find near home (R4G2btNcH08 was
+    # Vancouver from the description; user, 2026-12-19: "town in title")
+    told = {common.get_iso2_country_code(common.correct_country(p))
+            for p in phrases if _name_key(p) in _country_keys()}
+    phrases = [x for p in phrases for x in _state_tail_split(p, states, df, told - {None})]
     named = {states[_name_key(p)] for p in phrases if _name_key(p) in states}
     if named:  # looked up in the countries of the states named only: LocationIQ finds "Henry Hudson Highway, New
         # York" (the parkway, OJm2GB-6-1E) in the US, and nothing when asked in every country of the mapping
@@ -9272,7 +9292,7 @@ def place_localities(phrases, df, home=None, seat=False, lead=False):
         if hit and not itself and ',' not in phrase and plain_words(bare) and (
                 not home or _km(home[3], home[4], hit[4], hit[5]) > PLAIN_FAR_KM):
             continue
-        if usable(hit) and (loc := _hit_locality(hit, df, countries, named=bool(itself))):
+        if usable(hit) and (loc := _settlement_town(_hit_locality(hit, df, countries, named=bool(itself)), hit, df)):
             found = True
             yield loc, phrase
     for phrase, loc in spelt if not found else ():
@@ -9370,6 +9390,45 @@ def _state_country_split(phrase, states, df):
             if not _title_locality(state, df[df['country'].isin(there)]):  # a city's other names too (Marrakech)
                 return [x for x in (' '.join(words[:i]), state, country) if x]
     return [phrase]
+
+
+# countries whose titles name a town and its province with no comma ("Mannville Alberta", "Munnar Kerala"): of
+# 2,500 titles naming a state and a country, 24 so split, the 5 wrong ones elsewhere ("KUALA KEDAH", "Corso
+# Vercelli", "Bab El Oued", "Masai Mara": a town, a street and a reserve named after a province)
+TOWN_STATE_COUNTRIES = {'CA', 'IN', 'PH', 'PK'}
+
+
+def _state_tail_split(phrase, states, df, told):
+    """[name, state] of a phrase ending in a state of one of the told countries (ISO codes, TOWN_STATE_COUNTRIES)
+    that is no town of df there ("Mannville Alberta"), else [phrase] (see _state_country_split); never a country's
+    name ("SAINT VINCENT AND THE GRENADINES")."""
+    words = phrase.split()
+    if _name_key(phrase) in _country_keys():
+        return [phrase]
+    for i in range(1, len(words)):
+        state = ' '.join(words[i:])
+        if _name_key(state) not in states:
+            continue
+        for code in told & TOWN_STATE_COUNTRIES:
+            if any(sub.name == states[_name_key(state)] for sub in _subdivisions(code) or []):
+                there = [c for c in df['country'].dropna().unique()
+                         if common.get_iso2_country_code(common.correct_country(c)) == code]
+                if not _title_locality(state, df[df['country'].isin(there)]):
+                    return [' '.join(words[:i]), state]
+    return [phrase]
+
+
+def _settlement_town(loc, hit, df):
+    """The mapping town X for a new locality "X Village" (town, city: SETTLEMENT_TAIL) found within OWN_TOWN_KM of
+    it: "Whistler Village" is Whistler (g8rvLUDhOd8), else loc."""
+    if not loc or len(words := loc[0].split()) < 2 or words[-1].lower() not in SETTLEMENT_TAIL \
+            or add_video.get_existing_locality_row(df, *loc)[1] is not None:
+        return loc
+    rows = df[(df['locality'] == ' '.join(words[:-1])) & (df['country'] == loc[2])]
+    for r in rows.itertuples(index=False):
+        if _km(float(r.lat), float(r.lon), hit[4], hit[5]) <= OWN_TOWN_KM:
+            return [r.locality, r.state if isinstance(r.state, str) else None, r.country]
+    return loc
 
 
 TYPO_FAR_KM, TYPO_NEAR_KM = 100, 30  # see _near_home_typo
