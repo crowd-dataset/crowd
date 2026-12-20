@@ -881,9 +881,9 @@ WALK_SCENES = (['a photo taken while walking on a sidewalk', 'a photo of a pedes
 WALK_SHEET_FRAMES = 5  # this many of a contact sheet's 12 frames on foot: a walk (approved drives: 3 at most)
 
 
-def sheet_scores(sheet_path, scenes, prefix='', bottom=False):
+def sheet_scores(sheet_path, scenes, prefix='', bottom=False, ask=None):
     """CLIP's score for scenes' first ones on each frame of a contact sheet (bottom: its lower half only), [] without
-    CLIP."""
+    CLIP; ask: another SCENE_SERVER ask instead (a probe: walk_probe_frames)."""
     sheet = cv2.imread(sheet_path)
     if sheet is None or not os.path.exists(YOLO_PYTHON):
         return []
@@ -894,7 +894,7 @@ def sheet_scores(sheet_path, scenes, prefix='', bottom=False):
             for c in range(0, sheet.shape[1], 320):
                 tiles.append(os.path.join(work_dir, f'tile{len(tiles)}.jpg'))
                 cv2.imwrite(tiles[-1], sheet[r + (90 if bottom else 0):r + 180, c:c + 320])
-        scores = _clip_run({'scenes': scenes[0], 'k': scenes[1], 'prefix': prefix}, tiles)
+        scores = _clip_run(ask or {'scenes': scenes[0], 'k': scenes[1], 'prefix': prefix}, tiles)
         if scores is None:
             print('  CLIP failed, no contact sheet check', flush=True)
             return []
@@ -1527,6 +1527,26 @@ def walking_frames(sheet_path):
     rather than from a car; 0 without CLIP. Of 2,380 approved videos one had 5 or more (ifgeBqX6HXI, mostly a
     walk); of 416 rejected, 14 (8ScuEwMmCno, 8xybXtQ0LgA: walks, malls, airports, theme parks)."""
     return sum(x > 0.5 for x in sheet_scores(sheet_path, WALK_SCENES))
+
+
+# ... and a probe trained on CLIP's image features of contact sheet frames (walk_probe): hxznR6-1DgE, a walk along
+# Vancouver's sidewalks whose title names a street ("Angus Drive", so no bob check left it out), had 2 frames on
+# foot by walking_frames, 6 by the probe (user, 2026-12-19: "detection of walking should really get better", then
+# "Add as review note"). Held out by channel, WALK_PROBE_FRAMES+ of a sheet's 12 frames flagged 2,800 of 3,002
+# videos left out as walks, 151 of 3,564 rejected and 52 of 4,000 approved ones (drives along a road's edge or in a
+# bike lane): a note to check, never left out
+WALK_PROBE_FRAMES = 6
+
+
+def walk_probe_frames(sheet_path):
+    """How many of a contact sheet's frames the walk probe (walk_probe) scores as taken on foot; 0 without CLIP or
+    the probe's file."""
+    try:
+        import walk_probe
+    except ImportError:
+        return 0
+    ask = {'probe': walk_probe.W.tolist(), 'b': walk_probe.B}
+    return sum(x > 0.5 for x in sheet_scores(sheet_path, None, ask=ask))
 
 
 DASH_SCENES = (['a photo of a car dashboard and steering wheel', 'a photo of a road', 'a photo of a street',
@@ -3282,14 +3302,21 @@ for line in sys.stdin:
     q = json.loads(line)
     ask, key = q['ask'], json.dumps(q['ask'], sort_keys=True)
     with torch.no_grad():
-        if key not in texts:
+        if key in texts:
+            pass
+        elif 'probe' in ask:  # a linear probe's weights (walk_probe), not prompts
+            texts[key] = torch.tensor(ask['probe'], device=dev)
+        else:
             t = model.encode_text(tok([ask.get('prefix', 'a dashcam photo of ') + s for s in ask['scenes']]).to(dev))
             texts[key] = t / t.norm(dim=-1, keepdim=True)
         out = []
         for i in range(0, len(q['paths']), 64):
             img = model.encode_image(torch.stack([prep(Image.open(p)) for p in q['paths'][i:i + 64]]).to(dev))
-            img = img / img.norm(dim=-1, keepdim=True)
-            out += (100 * img @ texts[key].T).softmax(-1)[:, :ask['k']].sum(-1).tolist()
+            img = (img / img.norm(dim=-1, keepdim=True)).float()
+            if 'probe' in ask:
+                out += torch.sigmoid(30 * img @ texts[key] + ask['b']).tolist()
+            else:
+                out += (100 * img @ texts[key].T).softmax(-1)[:, :ask['k']].sum(-1).tolist()
     print(json.dumps(out), flush=True)
 """
 _CLIP = {'lock': threading.Lock()}
@@ -13909,6 +13936,8 @@ def process_channel(url, country, out_dir, pause_s=15, limit=None, download=True
             elif (hints := walk_hints(segments, np.load(sig_path).get('bob_track', np.zeros((0, 2))).tolist())):
                 notes.insert(0, "the camera bobs like a walker's steps at " + ', '.join(
                     f'{a // 60}:{a % 60:02d}-{b // 60}:{b % 60:02d}' for a, b in hints) + ': a walk? check')
+            if (n_foot := walk_probe_frames(os.path.join(out_dir, f'{vid}.jpg'))) >= WALK_PROBE_FRAMES:
+                notes.insert(0, f'{n_foot} of 12 frames look taken on foot (a sidewalk or path): a walk? check')
             # fast cross traffic at a wait is a hint, no proof: a wait beside a fast road looks the same (3QeTN5BygQE:
             # 100 km/h at 17:02, not sped up; approved waits cross at medians of up to 73 km/h; user, 2026-10-13)
             if (fast := cross_speedup(dict(np.load(sig_path)))):
