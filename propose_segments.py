@@ -6134,7 +6134,10 @@ def video_reason(vid, out_dir, sig_path, meta, plan):
         reason = (f'a walk, not a drive: {n_walk} of {len(frames)} sampled frames look taken on foot, a '
                   f'vehicle ahead in only {empty[0]:.0%} of the frames and {empty[1]:.1f} road users a frame, '
                   'and the title names no vehicle or drive')
-    elif not driving and (share := walk_share(plan)) and not MOVING_TITLE.search(meta['title'] or ''):
+    # ... not one between two towns ("Uithoorn Badhoevedorp": robertlogger's 76 walks of 102 were mostly bicycles;
+    # user, 2026-12-20: "many videos like this one are cycling videos between 2 towns")
+    elif not driving and (share := walk_share(plan)) and not MOVING_TITLE.search(meta['title'] or '') \
+            and not between_title(meta['title'], meta.get('channel_id')):
         reason = (f'probably a walk: {share[0]} of {share[1]} long videos of this batch were walks and the '
                   'title names no vehicle or drive')
     elif dashboard_view(sheet):
@@ -11011,6 +11014,11 @@ def drive_title(title, description, channel=None):
     return title
 
 
+def between_title(title, channel=None):
+    """Whether a title names a drive between two places, as drive_title reads it (FROM_TO)."""
+    return bool(title) and any(r.search(english_states(drive_title(title, '', channel))) for r in FROM_TO)
+
+
 def screen_drive(sig_path):
     """'from A to B' of a drive a label in the video's opening names, else None: "BULGARIA | DRIVING FROM | SLIVEN TO
     STARA ZAGORA | 27.08.2022" under "Scenic Drive - Stara Zagora 4K - Bulgaria" (qfGt5NKKF5M; user, 2026-11-09:
@@ -14695,7 +14703,8 @@ def process_channel(url, country, out_dir, pause_s=15, limit=None, download=True
     if (share := walk_share(plan, approved=False)):
         for v, p in list(plan.items()):
             if ('entries' not in p or not undecided(p) or v not in sigs or gps_drive(sigs[v])
-                    or MOVING_TITLE.search(p.get('title') or '')):
+                    or MOVING_TITLE.search(p.get('title') or '')
+                    or between_title(p.get('title'), p.get('channel_id'))):
                 continue
             if (float(sigs[v].get('step_bob', 0)) < WALK_BATCH_BOB or (bob_share(sigs[v]) or 0) < WALK_BATCH_HI) \
                     and not walk_near(p, sigs[v]):
