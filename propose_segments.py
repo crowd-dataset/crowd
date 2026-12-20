@@ -15036,6 +15036,9 @@ background:#fff;color:#222;font-size:13px;cursor:pointer}
     {% if waiting > open_videos | length %}<div class="keys">Showing {{ open_videos | length }} of {{ waiting }}
       videos left to decide; the next appear as you finish these.</div>{% endif %}
     <button id="apply" disabled>Apply approved segments to the mapping</button>
+    <button id="approve-all" onclick="approveAll()"
+            title="approve every undecided segment of the videos shown (not those still missing a locality)"
+            >Approve all</button>
     <button id="reject-channel" onclick="rejectChannel()" title="reject every undecided segment and stop the channel"
             >Reject the whole channel</button>
     <div id="log"></div>
@@ -16068,6 +16071,27 @@ async function rejectRest(btn) {
   }
   const last = [...video.querySelectorAll('tr.seg')].pop();
   if (last) goToNextOpen(last);
+}
+async function approveAll() {
+  // every undecided segment of the videos shown, after the reviewer says yes (user, 2026-12-20: "add button to
+  // approve all segments"); a video still missing its locality is left (its Approve rest is off)
+  const open = v => [...v.querySelectorAll('tr.seg:not(.approve):not(.reject):not(.applied)')];
+  const videos = [...document.querySelectorAll('.video')].filter(v => open(v).length);
+  const ready = videos.filter(v => !v.querySelector('button.approve-rest')?.disabled);
+  const n = ready.reduce((k, v) => k + open(v).length, 0);
+  if (!n) { alert(videos.length ? 'Set the localities first.' : 'Nothing left to approve.'); return; }
+  const left = videos.length - ready.length;
+  if (!confirm(`Approve ${n} segment${n > 1 ? 's' : ''} of ${ready.length} video${ready.length > 1 ? 's' : ''}?`
+      + (left ? ` ${left} video${left > 1 ? 's' : ''} without a locality stay${left > 1 ? '' : 's'} open.` : '')))
+    return;
+  const btn = document.getElementById('approve-all');
+  btn.disabled = true;
+  try {
+    for (const v of ready) for (const row of open(v)) {
+      if (!await decide(row.querySelector('.yes'), 'approve')) return;
+      row.classList.remove('likely');
+    }
+  } finally { btn.disabled = false; }
 }
 async function rejectChannel() {
   if (!confirm('Reject the whole channel? Every undecided segment in this batch is rejected, the fetcher stops ' +
