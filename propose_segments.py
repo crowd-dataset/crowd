@@ -10690,6 +10690,53 @@ def head_pair(title):
     return None
 
 
+_STATE_KEYS = {x.lower() for x in add_video.US_STATE_CODES}
+SPACE_PAIR_KM, SPACE_PAIR_MIN_KM = 50, 5  # "Kitsilano Vancouver" (3 km) is a part of town and its city
+
+
+def space_pair(title):
+    """[A, B, ...] of a title opening with two or more localities of the mapping parted by spaces only, as a file's
+    name: "Uithoorn  Amstelveen Westwijk", "Amstelveen Uithoorn VID 20240907 082845" (K8ZLxw33nDg, robertlogger;
+    user, 2026-12-20: "many videos like this one are cycling videos between 2 towns", proposed as Amstelveen all
+    through); after several spaces also a part of town between ("Amsterdam Noord  Amstelveen"). Each name the
+    longest of up to four words that is a locality, starting in a capital, no English word, state or country;
+    consecutive ones in one country more than SPACE_PAIR_MIN_KM apart and at most SPACE_PAIR_KM (one space between:
+    "Candelaria Quezon" is a town and its province) or PAIR_KM; all of them together no locality ("Salt Lake City").
+    None otherwise."""
+    if not os.path.exists(add_video.FILE_PATH):
+        return None
+    names = _localities_by_name(os.stat(add_video.FILE_PATH).st_mtime_ns)
+
+    def town_at(words):  # the locality the words open with, else None
+        for k in range(min(4, len(words)), 0, -1):
+            name = ' '.join(words[:k])
+            if _name_key(name) in names:
+                break
+        else:
+            return None
+        if not name[:1].isupper() or ordinary(words[0].lower()) or words[0].lower() in DASH_NOT_PLACE \
+                or not all(re.fullmatch(r"[^\W\d_][\w'’.]*", w) for w in words[:k]) \
+                or _name_key(name) in _country_keys() or name.lower() in _STATE_KEYS:
+            return None
+        return name
+
+    def near(a, b, km):
+        return any(x[0] == y[0] and SPACE_PAIR_MIN_KM < _km(float(x[1]), float(x[2]), float(y[1]), float(y[2])) <= km
+                   for x in names[_name_key(a)] for y in names[_name_key(b)])
+
+    best = []
+    for parts, km in ([(title or '').split(), SPACE_PAIR_KM], [re.split(r'\s{2,}', (title or '').strip()), PAIR_KM]):
+        found, rest = [], parts
+        while rest and len(found) < 4 and (name := town_at(rest if km == SPACE_PAIR_KM else rest[0].split())) \
+                and (not found or near(found[-1], name, km)):
+            found.append(name)
+            rest = rest[len(name.split()):] if km == SPACE_PAIR_KM else rest[1:]
+        best = max(best, found, key=len)
+    if len(best) < 2 or _name_key(' '.join(best)) in names:
+        return None
+    return best
+
+
 def tail_pair(title):
     """(A, B) of a title ending in a drive word, the country's name and two towns, parted by a dash or several
     spaces, or two one-word names; else None."""
@@ -10949,6 +10996,8 @@ def drive_title(title, description, channel=None):
         return f'from {m[1]} to {m[3]} via {m[2]}'
     if pair := tail_pair(title) or head_pair(title):
         return f'from {pair[0]} to {pair[1]}'
+    if towns := space_pair(title):
+        return f'from {towns[0]} to {towns[-1]}' + (f" via {', '.join(towns[1:-1])}" if len(towns) > 2 else '')
     if len(stops := maps_stops(description)) >= 2:  # a route on Google Maps linked in the description
         return f'from {stops[0]} to {stops[-1]}'
     for line in (description or '').splitlines()[:DRIVE_LINES]:
@@ -13660,9 +13709,17 @@ def process_channel(url, country, out_dir, pause_s=15, limit=None, download=True
             return plan_path
     # most of its analysed videos bob at a walker's step rate: the channel films walks (Triple_A, 84 of 96; user,
     # 2026-10-16: 47 of them walks). Of the channels with 5 or more analysed, the next is at 60% of 10
+    # ... not one whose videos the reviewer mostly approves: a bicycle bobs at a walker's rate too (robertlogger, 112
+    # of 160, rejected so with 24 of its videos approved, cars and bicycles; user, 2026-12-20: "many videos like this
+    # one are cycling videos between 2 towns"). Of 26 channels with 20 or more analysed and 70% bobbing, 23 were
+    # mostly approved (JAMPHILIPPINES143 30 of 30), Triple_A 3 of 96 (yasharcafaroglu, dashcamroadshow the others)
     proposed = [p for p in plan.values() if p.get('entries') and p.get('analysed')]
     walks = [p for p in proposed if WALK_HINT in (p.get('note') or '')]
-    if len(proposed) >= WALK_CHANNEL_MIN and len(walks) >= WALK_CHANNEL_SHARE * len(proposed):
+    approved = sum(any(s.get('decision') == 'approve' for e in p['entries'] for s in e['segments']) for p in proposed)
+    turned_down = sum(not any(s.get('decision') == 'approve' for e in p['entries'] for s in e['segments'])
+                      and any(s.get('decision') for e in p['entries'] for s in e['segments']) for p in proposed)
+    if len(proposed) >= WALK_CHANNEL_MIN and len(walks) >= WALK_CHANNEL_SHARE * len(proposed) \
+            and not (approved >= WALK_CHANNEL_APPROVED and approved >= turned_down):
         print(f"Stopped early: {len(walks)} of {len(proposed)} analysed videos bob like a walker's steps: this "
               'channel films walks, so it is rejected; mark it "Rejected" in the channels sheet')
         return plan_path
@@ -14738,6 +14795,7 @@ def reject_undecided(plan):
 
 WALK_HINT = "the camera bobs like a walker's steps"  # the start of propose's walk hint in a note
 WALK_CHANNEL_MIN, WALK_CHANNEL_SHARE = 20, 0.7  # analysed videos, the share with WALK_HINT: a channel of walks
+WALK_CHANNEL_APPROVED = 5  # videos approved in review: no channel of walks, if no more were turned down
 # a channel whose first DEAD_CHANNEL_MIN fully analysed videos gave no proposal films no drives (user, 2026-10-29:
 # UCIbunI2vKACwZVoZ9r2By1w, sermons and prayers, 186 analysed in days on wsl5090b, none proposed). Of 591 channels'
 # plans this stops 6 that never had a proposal (~380 analyses saved); 2 others had their first proposal later
