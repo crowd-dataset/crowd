@@ -14877,7 +14877,9 @@ header > div { min-width: 0; }
          background: #007bff; color: #fff; cursor: pointer; }
 #reject-channel { padding: 10px 18px; font-size: 15px; border: 0; border-radius: 4px;
                   background: #c62828; color: #fff; cursor: pointer; }
-#apply:disabled { background: #9bb; cursor: not-allowed; }
+#approve-all { padding: 10px 18px; font-size: 15px; border: 0; border-radius: 4px;
+               background: #2e7d32; color: #fff; cursor: pointer; }  /* like the two beside it (user, 2026-12-20) */
+#apply:disabled, #approve-all:disabled { background: #9bb; cursor: not-allowed; }
 #log { font-size: 13px; white-space: pre-wrap; max-width: 520px; }
 main { padding: 10px 20px 40px; max-width: 1400px; }
 .video { background: #fff; border: 1px solid #ddd; border-radius: 6px; padding: 12px 16px; margin: 12px 0; }
@@ -15037,8 +15039,8 @@ background:#fff;color:#222;font-size:13px;cursor:pointer}
       videos left to decide; the next appear as you finish these.</div>{% endif %}
     <button id="apply" disabled>Apply approved segments to the mapping</button>
     <button id="approve-all" onclick="approveAll()"
-            title="approve every undecided segment of the videos shown (not those still missing a locality)"
-            >Approve all</button>
+            title="approve every undecided segment of the videos shown (not those still missing a locality), then
+write all approved segments to the mapping">Approve all and apply</button>
     <button id="reject-channel" onclick="rejectChannel()" title="reject every undecided segment and stop the channel"
             >Reject the whole channel</button>
     <div id="log"></div>
@@ -16074,15 +16076,22 @@ async function rejectRest(btn) {
 }
 async function approveAll() {
   // every undecided segment of the videos shown, after the reviewer says yes (user, 2026-12-20: "add button to
-  // approve all segments"); a video still missing its locality is left (its Approve rest is off)
+  // approve all segments"), then Apply ("make it approve and apply"); a video still missing its locality is left
+  // (its Approve rest is off)
   const open = v => [...v.querySelectorAll('tr.seg:not(.approve):not(.reject):not(.applied)')];
   const videos = [...document.querySelectorAll('.video')].filter(v => open(v).length);
   const ready = videos.filter(v => !v.querySelector('button.approve-rest')?.disabled);
   const n = ready.reduce((k, v) => k + open(v).length, 0);
-  if (!n) { alert(videos.length ? 'Set the localities first.' : 'Nothing left to approve.'); return; }
+  if (!n) {  // nothing to approve: Apply what is approved, if anything
+    if (!document.getElementById('apply').disabled) await applyApproved();
+    else alert(videos.length ? 'Set the localities first.' : 'Nothing left to approve.');
+    return;
+  }
   const left = videos.length - ready.length;
-  if (!confirm(`Approve ${n} segment${n > 1 ? 's' : ''} of ${ready.length} video${ready.length > 1 ? 's' : ''}?`
-      + (left ? ` ${left} video${left > 1 ? 's' : ''} without a locality stay${left > 1 ? '' : 's'} open.` : '')))
+  const yes = document.querySelectorAll('tr.seg.approve:not(.applied)').length + APPROVED_HIDDEN + n;
+  if (!confirm(`Approve ${n} segment${n > 1 ? 's' : ''} of ${ready.length} video${ready.length > 1 ? 's' : ''} `
+      + `and write all ${yes} approved segment(s) to the mapping file?`
+      + (left ? `\n${left} video${left > 1 ? 's' : ''} without a locality stay${left > 1 ? '' : 's'} open.` : '')))
     return;
   const btn = document.getElementById('approve-all');
   btn.disabled = true;
@@ -16092,6 +16101,7 @@ async function approveAll() {
       row.classList.remove('likely');
     }
   } finally { btn.disabled = false; }
+  await applyApproved(false);
 }
 async function rejectChannel() {
   if (!confirm('Reject the whole channel? Every undecided segment in this batch is rejected, the fetcher stops ' +
@@ -16173,12 +16183,13 @@ function toFirstOpen() {
   play(row.dataset.video, +row.dataset.start);
 }
 const APPROVED_HIDDEN = {{ approved_hidden }};  // approved segments of finished videos, which are not shown
-document.getElementById('apply').onclick = async () => {
+document.getElementById('apply').onclick = () => applyApproved();
+async function applyApproved(ask = true) {  // ask: Approve all asked already
   const rows = [...document.querySelectorAll('tr.seg:not(.applied)')];
   const yes = rows.filter(r => r.classList.contains('approve')).length + APPROVED_HIDDEN;
   const open = rows.filter(r => !r.classList.contains('approve') && !r.classList.contains('reject')).length;
-  if (!confirm(`Write ${yes} approved segment(s) to the mapping file?` +
-               (open ? `\n${open} undecided segment(s) stay here for later.` : ''))) return;
+  if (ask && !confirm(`Write ${yes} approved segment(s) to the mapping file?` +
+                      (open ? `\n${open} undecided segment(s) stay here for later.` : ''))) return;
   const btn = document.getElementById('apply');
   btn.disabled = true; btn.textContent = 'Applying…';
   let res = null, out;
@@ -16195,7 +16206,7 @@ document.getElementById('apply').onclick = async () => {
   const missed = (out.log || []).filter(line => /not added|not set|changed on the page/.test(line));
   if (missed.length && !out.error) showProblems(missed);
   if (res && res.ok && !out.error && !missed.length) setTimeout(() => location.reload(), 4000);
-};
+}
 // what Apply could not add, alone in the list, each line a link to its segment, which is marked on the page; the
 // first is shown (user, 2026-10-25: a video without its locality was lost among the lines of the added ones)
 function showProblems(lines) {
