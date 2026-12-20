@@ -53,6 +53,9 @@ STATUS = os.path.join('_output', 'download_status.json')  # what it is doing, fo
 RECENT = 50               # downloads and failures kept in STATUS
 DONE = os.path.join('_output', 'downloaded_videos.csv')  # every download: time, video, title, MB, source, drive
 FAILED = os.path.join('_output', 'download_failed.json')  # when each failed video last failed, kept over restarts
+# when each mapping video was first seen on GitHub's main: the earliest added are downloaded first (user, 2026-12-20:
+# "download the ones that were added earliest first. only if an HD gets detached, download the most recent ones")
+ADDED = os.path.join('_output', 'mapping_added.json')
 KNOWN = os.path.join('_output', 'download_folders.json')  # the videos each folder held at the last look
 
 
@@ -94,6 +97,43 @@ def mapping_videos():
                 texts.append(f.read())
     return list(dict.fromkeys(v.strip() for text in texts for row in csv.DictReader(io.StringIO(text))
                               for v in (row.get('videos') or '').strip().strip('"[]').split(',') if v.strip()))
+
+
+def added_times(videos):
+    """{video: when it was first on GitHub's main (unix time)} for videos, kept in ADDED; a video new to it gets the
+    time now. Without ADDED, it is made from mapping.csv's history on origin/main (its "+" lines, oldest commit first;
+    a minute or two), a video found in none of it (a mapping-NAME.csv one) the time now."""
+    try:
+        with open(ADDED) as f:
+            added = json.load(f)
+    except (OSError, ValueError):
+        added = {}
+        want = set(videos)
+        try:
+            log('dating the mapping videos from the history of mapping.csv (once)')
+            git = subprocess.Popen(['git', 'log', '-p', '--reverse', '--format=@@commit %ct', 'origin/main', '--',
+                                    'mapping.csv'], stdout=subprocess.PIPE, text=True, errors='replace')
+            when = 0
+            for line in git.stdout:
+                if line.startswith('@@commit '):
+                    when = int(line.split()[1])
+                elif line.startswith('+') and not line.startswith('+++'):
+                    for v in re.findall(r'(?<![\w-])[\w-]{11}(?![\w-])', line):
+                        if v in want and v not in added:
+                            added[v] = when
+            git.wait()
+        except Exception as e:
+            log(f'mapping history not read ({e}): the videos count as added now')
+    now, new = int(time.time()), False
+    for v in videos:
+        if v not in added:
+            added[v], new = now, True
+    if new or not os.path.exists(ADDED):
+        os.makedirs(os.path.dirname(ADDED), exist_ok=True)
+        with open(ADDED + '.tmp', 'w') as f:
+            json.dump(added, f)
+        os.replace(ADDED + '.tmp', ADDED)
+    return added
 
 
 def present(folders):
@@ -266,13 +306,16 @@ def main():
                 continue
             elsewhere = set().union(*(counts[d] for d in missing))  # held by a drive that is not there now
             checked, have = time.time(), present(list(folders) + list(drives)) | elsewhere
-            todo = [v for v in mapping_videos() if v not in have and time.time() - failed.get(v, 0) > RETRY_S]
+            listed = mapping_videos()
+            added = added_times(listed)
+            todo = [v for v in listed if v not in have and time.time() - failed.get(v, 0) > RETRY_S]
+            todo.sort(key=lambda v: added[v])  # the earliest added first (mapping order among those of one commit)
             state = 'downloading' if todo else 'idle'
             if missing:  # the newest first: the least likely to be on the missing drive without being seen there
                 todo.reverse()
                 state += ' (a drive is missing: newest videos first)'
                 log(f'not visible: {"; ".join(f"{d} ({why})" for d, why in gone)}; its {len(elsewhere)} videos of '
-                    'the last look count as there, newest mapping videos first')
+                    'the last look count as there, the most recently added videos first')
             log(f'{len(todo)} videos to download')
             if not args.dry_run:
                 status['todo'] = todo  # the same list: the status file always has what is left
