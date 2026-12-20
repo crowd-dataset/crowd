@@ -10852,6 +10852,9 @@ def bus_title_ends(title, channel=None):
 TITLE_PARTS = re.compile(r'\s+[-–—|]\s+|,\s+|\s*\|\s*')  # a title's parts: between dashes, bars and commas
 
 
+ARROW = re.compile(r'\s*(?:→|->|⇒)\s*')
+
+
 def drive_title(title, description, channel=None):
     """What names a drive "from A to B": the title, else the first of the description's first DRIVE_LINES lines that
     does ("Location: Minokamo to Yaotsu,Gifu,Japan" under "Drive in Japan | Rain Sounds Therapy", qBRUPhoFeTQ;
@@ -10871,8 +10874,12 @@ def drive_title(title, description, channel=None):
     # ... or its English (njJZB0I801I: "od Sarajeva do Konjica - do Bradine autoputem"; user, 2026-10-22)
     # whose ends are still in the title as written ('Sara' in "Sarajeva"): a translated sentence fits the pattern too
     # ("Saying no is also a way to move forward")
+    # ... or an arrow between them in both: "ΚΑΒΑΛΑ → ΔΡΑΜΑ 🇬🇷🚗 …", "KAVALA → DRAMA" in English, its Greek ends
+    # spelt otherwise (VY4sJIaVhTU; user, 2026-12-20: "drive between 2 towns in title", proposed as Thessaloniki)
     if (en := english(title)) and (m := next((m for r in FROM_TO if (m := r.search(english_states(en)))), None)) \
-            and all((_name_key(m.group(i)).split() or [''])[0][:4] in _name_key(title) for i in (1, 2)):
+            and (all((_name_key(m.group(i)).split() or [''])[0][:4] in _name_key(title) for i in (1, 2))
+                 or (arrow := ARROW.search(m.group(0))) and len(ARROW.findall(title)) == 1
+                 and arrow.group(0).strip() in title):
         return en
     # ... or of a part of it, when English words elsewhere make the whole read as English: "UDHETIM NE VOSKOPOJEN
     # TURISTIKE - DRIVING REAL-TIME, Udhetimi ne kohe reale nga Korca ne Voskopoje" (2XkHEC9zqPI; user, 2026-11-29)
