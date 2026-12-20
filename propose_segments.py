@@ -11261,7 +11261,9 @@ def route_localities(title, df, home=None, max_km=None, map_path=None, via_names
     # Shin-Shimashima)
     if start == end and (_km(a[4], a[5], b[4], b[5]) <= ONE_TOWN_KM or pd.to_numeric(df.loc[
             (df['locality'] == start[0]) & (df['country'] == start[2]), 'population_locality'],
-            errors='coerce').max() >= METRO_POP):  # (a metropolis' districts are no localities: Tokyo's wards)
+            errors='coerce').astype(float).max() >= METRO_POP):  # (a metropolis' districts are no localities: Tokyo's
+        # wards; as floats: with every population empty the maximum was NA, and comparing it crashed qasrani's batch on
+        # lin5080 83 times, 2026-12-19/20)
         return [(0.0, 1.0, start)], None
     if map_path:
         points = _along(map_path, ROUTE_SAMPLES)
