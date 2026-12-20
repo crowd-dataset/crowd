@@ -9882,6 +9882,34 @@ _OPEN_PAIR = (r"(?:(?i:put|vo[žz]nja)\s+)?" + _DASH_TOWN + r"(?:\s+[-–—]\s+
 _COUNTRY_NAMES = '|'.join(sorted({re.escape(x) for x in [c.name for c in pycountry.countries]
                                   + [getattr(c, 'common_name', c.name) for c in pycountry.countries]
                                   + list(COUNTRY_ALIASES)}, key=len, reverse=True))
+# a drive "A a B" in Spanish ("Juncos a Gurabo, Puerto Rico"), only in a title with no English: the bare "a" is far
+# more often English's article ("Coaldale, Alberta, Canada. Driving Around a Small Prairie Town" was taken for a
+# route to "Small Prairie Town" and lost its town: 5zl6X6AjP1Q, z5U0Zg4_SC4, Lethbridge and Vancouver from their
+# descriptions; user, 2026-12-20: "town in title", "Coaldale"). Of 4,289 proposed titles the bare "a" matched
+# (and no other route), about 3,900 were English ("on a Sunday", "Riding a London bus"); both names capitalised (or
+# "el centro de …"), and no English word just before the "a" (SPANISH_A_NOT_BEFORE)
+_SPANISH_A = re.compile(rf"^[^\w]*(?:el |la )?([{CAPITALS}].*?)\s+a\s+((?:(?:el|la|los|las) \w|[{CAPITALS}]).*?)"
+                        + _END)
+SPANISH_A_NOT_BEFORE = re.compile(
+    r"(?i:on|in|at|is|are|was|be|been|have|has|had|can|could|will|would|does|do|did|its|it[’']s|i[’']m|there[’']s|"
+    r"what[’']s|that[’']s|thats|like|just|not|almost|what|why|when|if|as|for|by|into|onto|inside|under|above|past|"
+    r"through|such|only|still|once|quite|half|my|your|his|her|our|their|want|get|gets|got|take|takes|make|makes|"
+    r"need|needs|meet|ride|eat|play|wait|am|always|\w+ing|\w+ed)")
+
+
+class _SpanishA:
+    """SPANISH_A.search(text): a route "A a B" (see _SPANISH_A), its match, else None."""
+
+    @staticmethod
+    def search(text):
+        text = text or ''
+        if ENGLISH_HINT.search(text) or not (m := _SPANISH_A.search(text)):
+            return None
+        before = re.findall(r"[\w'’]+", m.group(1))
+        return m if before and not SPANISH_A_NOT_BEFORE.fullmatch(before[-1]) else None
+
+
+SPANISH_A = _SpanishA()
 FROM_TO = (  # "Driving to B from A", its start A found first (group 1, in the look-ahead): "Driving to Burnaby BC
            # Canada from Vancouver City - Smooth Summer Drive (West to East)" was from "Vancouver City - Smooth Summer
            # Drive (West" (fo_WDVUU5dE; "Driving to PORT COQUITLAM from Vancouver Canada": C2X-SSUF8hc, freejazzvan;
@@ -9955,7 +9983,8 @@ FROM_TO = (  # "Driving to B from A", its start A found first (group 1, in the l
            # a drive word ("Drive Wąchock – Starachowice", 3Xg0vN2LqKo; user, 2026-10-16); a dash elsewhere
            # separates a title's parts ("TeslaXDrive — What This Channel Is")
            # (a start may go on in lower case, "Praha Václavské náměstí"; an end after "nad", "pod" only)
-           re.compile(rf"(?:^|\|\s*|:\s+)({_ARROW_FROM})\s*(?:→|->|⇒)\s*({_ARROW_TO})"),
+           # (after an emoji too: "🚗 Říčany → Praha Flora" was no route, KbUhD7iBOJc one only by the Czech "a")
+           re.compile(rf"(?:^[^\w]*|\|\s*|:\s+)({_ARROW_FROM})\s*(?:→|->|⇒)\s*({_ARROW_TO})"),
            re.compile(rf"\b(?:[Dd]rive|[Dd]riving|[Rr]oute)\s+([{CAPITALS}][\w'’.-]*(?: [{CAPITALS}][\w'’.-]*){{0,3}})"
                       rf"\s+[–—]\s+([{CAPITALS}][\w'’.-]*(?: [{CAPITALS}][\w'’.-]*){{0,3}})"),
            # ... or two names an unspaced en dash joins in a drive's title ("Scenic Drive 2026 Brufut–Tanji Rain
@@ -10001,8 +10030,11 @@ FROM_TO = (  # "Driving to B from A", its start A found first (group 1, in the l
            # Antalya; At7MojYCb0I; user, 2026-10-29: the drive starts in Alanya)
            re.compile(rf"(?<![\w'’])([{CAPITALS}][^\W\d_]+)['’](?i:n?[dt][ae]n)\s+([{CAPITALS}][^\W\d_]+)['’]"
                       r"(?i:[yn]?[ae])(?![\w'’])"),
-           re.compile(r"\b(?:[Dd]esde|de)\s+(?:el |la )?(.+?)\s+(?:hasta|hacia|a|al)\s+(?:el |la )?(.+?)" + _END),
-           re.compile(r"^(?:el |la )?(.+?)\s+(?:hasta|hacia|a|al)\s+(?:el |la )?(.+?)" + _END),
+           # ("De" capitalised too: "De Toluca a la Ciudad de México" was found by the next one only)
+           re.compile(r"\b(?:[Dd]esde|DESDE|[Dd]e|DE)\s+(?:el |la )?(.+?)\s+(?:hasta|hacia|a|al)\s+(?:el |la )?(.+?)"
+                      + _END),
+           re.compile(r"^(?:el |la )?(.+?)\s+(?:hasta|hacia|al)\s+(?:el |la )?(.+?)" + _END),
+           SPANISH_A,
            # "Driving in A to B" when nothing above matched: "Driving in Richmond BC Canada to Vancouver City - Dyke
            # Road to No 2 Road" (MLeuhGMc8eI), "Driving In New York City To New Rochelle"; B a name before a dash, a
            # bar or the title's end
