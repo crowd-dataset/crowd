@@ -13545,14 +13545,18 @@ def record_merge(old, new, video):
 
 
 # "West/East/North/South X" next to X is one city with it, under the bigger one's name (user, 2026-10-19: West
-# Vancouver is Vancouver): within COMPASS_KM of each other, or a locality new to the mapping in X's state
+# Vancouver is Vancouver; since 2026-12-20 not for one with its own row, see compass_city): within COMPASS_KM of
+# each other, or a locality new to the mapping in X's state
 COMPASS = re.compile(r'(?:(?:West|East|North|South)\s+(.+)|(.+?)\s+(?:West|East|North|South))')
 COMPASS_KM = 10
 
 
-def compass_city(loc, df, depth=3):
+def compass_city(loc, df, depth=3, top=True):
     """[locality, state, country] of the bigger of a locality and its West/East/North/South twin in df (COMPASS),
-    when that is the other one, and on to that one's bigger twin (South Orange, Orange, East Orange); else None."""
+    when that is the other one, and on to that one's bigger twin (South Orange, Orange, East Orange); else None.
+    Never for a locality with its own row: West Vancouver and North Vancouver are rows of their own now (user,
+    2026-12-20: "move segments out of Vancouver to respective smaller town like West Vancouver"; r8sQP1MfkM8 was
+    proposed as Vancouver); of the mapping's rows these two were the only ones so merged."""
     name, state, country = loc
     m = COMPASS.fullmatch(name)
     sides = ('west', 'east', 'north', 'south')
@@ -13563,6 +13567,8 @@ def compass_city(loc, df, depth=3):
     if rows.empty:
         return None
     _, mine = add_video.get_existing_locality_row(df, name, state, country)
+    if top and mine is not None:
+        return None
 
     def pop(r):
         return float(pd.to_numeric(r['population_locality'], errors='coerce') or 0)
@@ -13571,7 +13577,7 @@ def compass_city(loc, df, depth=3):
                                  > COMPASS_KM or pop(mine) >= pop(r)):
             continue
         to = [r['locality'], None if pd.isna(r['state']) else r['state'], r['country']]
-        return (compass_city(to, df, depth - 1) if depth > 1 else None) or to
+        return (compass_city(to, df, depth - 1, top=False) if depth > 1 else None) or to
     return None
 
 
