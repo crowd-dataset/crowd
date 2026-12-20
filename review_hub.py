@@ -877,6 +877,19 @@ def mapping_changes():
                           for name, counts in sorted(by_channel.items(), key=lambda x: -sum(x[1].values())))
 
 
+def drop_empty_rows(df):
+    """The rows with no videos left taken out, ids 1..n again: a row emptied on GitHub stayed, as GitHub still had
+    it (2026-12-20: Wuxi, after Shadab took its one video out in 1c775071; user: "Yes, remove it"). Returns (df,
+    ["locality (row emptied: taken out)"])."""
+    empty = [i for i, cell in df['videos'].items() if not add_video._parse_flat_list_cell(cell)]
+    if not empty:
+        return df, []
+    gone = [f"{df.at[i, 'locality']} (row with no videos: taken out)" for i in empty]
+    df = df.drop(index=empty).reset_index(drop=True)
+    renumber_ids(df)
+    return df, gone
+
+
 def renumber_ids(df):
     """Each row's id its place again, 1..n, when removed rows left gaps (user, 2026-10-19: 4190 ids did not match);
     returns how many changed."""
@@ -898,6 +911,8 @@ def push_mapping(title='Update mapping.csv: reviewed batches', extra=()):
         df = add_video.load_csv(add_video.FILE_PATH)
         have = {v for cell in df['videos'] for v in add_video._parse_flat_list_cell(cell)}
         df, pulled = pull_github_mapping(df, have)
+        df, emptied = drop_empty_rows(df)
+        pulled += emptied
         if renumber_ids(df) or pulled:
             add_video.save_csv(df, add_video.FILE_PATH)
         body = mapping_changes()
@@ -933,6 +948,8 @@ def merge_mapping_files():
             theirs = pd.read_csv(name if name in local else io.StringIO(git('show', f'origin/main:{name}')))
             df, more = add_videos(df, have, theirs, name)
             added += more
+        df, emptied = drop_empty_rows(df)
+        pulled += emptied
         if renumber_ids(df) or pulled or added:
             add_video.save_csv(df, add_video.FILE_PATH)
         for name in names:
