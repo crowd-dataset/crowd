@@ -993,6 +993,19 @@ def walk_batch(plan):
     return None
 
 
+def walks_approved(plan):
+    """Whether the reviewer approves most of the batch: WALK_CHANNEL_APPROVED or more of its analysed videos approved
+    in review, and no fewer than turned down. Then neither its walks reject the channel nor do the batch rules leave
+    a video out as a walk (walk_share): it is proposed with the walk note (walk_batch) for the reviewer to judge. In
+    60 such batches those rules had left out 1,029 videos (emmanuelykortu 189 of them, 8 approved and none turned
+    down; user, 2026-12-21: "put them back and mark as such with walks")."""
+    proposed = [p for p in plan.values() if p.get('entries') and p.get('analysed')]
+    approved = sum(any(s.get('decision') == 'approve' for e in p['entries'] for s in e['segments']) for p in proposed)
+    turned_down = sum(not any(s.get('decision') == 'approve' for e in p['entries'] for s in e['segments'])
+                      and any(s.get('decision') for e in p['entries'] for s in e['segments']) for p in proposed)
+    return approved >= WALK_CHANNEL_APPROVED and approved >= turned_down
+
+
 # a title naming a vehicle or a drive, in the languages the batches come in
 _MOVING = re.compile(r'driv|dash ?cam|road ?trip|\bcar\b(?![- ]boot)|cruis|\bpov\b|\btaxi|\buber|\bbus\b|cycl|scooter'
                      r'|bik(?:e|ing)|motor|highway|freeway|route|commute|ride|manej|conduc|recorrido|carretera'
@@ -6136,8 +6149,9 @@ def video_reason(vid, out_dir, sig_path, meta, plan):
                   'and the title names no vehicle or drive')
     # ... not one between two towns ("Uithoorn Badhoevedorp": robertlogger's 76 walks of 102 were mostly bicycles;
     # user, 2026-12-20: "many videos like this one are cycling videos between 2 towns")
+    # ... nor in a batch the reviewer mostly approves (walks_approved): proposed with the walk note
     elif not driving and (share := walk_share(plan)) and not MOVING_TITLE.search(meta['title'] or '') \
-            and not between_title(meta['title'], meta.get('channel_id')):
+            and not between_title(meta['title'], meta.get('channel_id')) and not walks_approved(plan):
         reason = (f'probably a walk: {share[0]} of {share[1]} long videos of this batch were walks and the '
                   'title names no vehicle or drive')
     elif dashboard_view(sheet):
@@ -13725,11 +13739,8 @@ def process_channel(url, country, out_dir, pause_s=15, limit=None, download=True
     # mostly approved (JAMPHILIPPINES143 30 of 30), Triple_A 3 of 96 (yasharcafaroglu, dashcamroadshow the others)
     proposed = [p for p in plan.values() if p.get('entries') and p.get('analysed')]
     walks = [p for p in proposed if WALK_HINT in (p.get('note') or '')]
-    approved = sum(any(s.get('decision') == 'approve' for e in p['entries'] for s in e['segments']) for p in proposed)
-    turned_down = sum(not any(s.get('decision') == 'approve' for e in p['entries'] for s in e['segments'])
-                      and any(s.get('decision') for e in p['entries'] for s in e['segments']) for p in proposed)
     if len(proposed) >= WALK_CHANNEL_MIN and len(walks) >= WALK_CHANNEL_SHARE * len(proposed) \
-            and not (approved >= WALK_CHANNEL_APPROVED and approved >= turned_down):
+            and not walks_approved(plan):
         print(f"Stopped early: {len(walks)} of {len(proposed)} analysed videos bob like a walker's steps: this "
               'channel films walks, so it is rejected; mark it "Rejected" in the channels sheet')
         return plan_path
@@ -14699,8 +14710,9 @@ def process_channel(url, country, out_dir, pause_s=15, limit=None, download=True
             plan[p['video']] = {'video': p['video'], 'title': p['title'], 'deferred': 'us',
                                 'exclude': 'held back for later: proposed in the US (footage from outside the US '
                                            'first)'}
-    # a batch of walks: its earlier videos that bob like one too (WALK_BATCH_BOB)
-    if (share := walk_share(plan, approved=False)):
+    # a batch of walks: its earlier videos that bob like one too (WALK_BATCH_BOB), unless the reviewer mostly
+    # approves the batch (walks_approved)
+    if (share := walk_share(plan, approved=False)) and not walks_approved(plan):
         for v, p in list(plan.items()):
             if ('entries' not in p or not undecided(p) or v not in sigs or gps_drive(sigs[v])
                     or MOVING_TITLE.search(p.get('title') or '')
