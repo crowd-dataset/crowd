@@ -13710,7 +13710,7 @@ def process_channel(url, country, out_dir, pause_s=15, limit=None, download=True
               'channels sheet')
         return plan_path
     # marked in review ("Sped up", "Ghosts" on the review page): a channel's editing habit, so two such videos
-    # reject it
+    # reject it; a worker's plan has only the marks the hub's review says reject (marks_reject, sent by the sync)
     for key, (what, habit) in REVIEW_MARKS.items():
         marked = [v for v, p in plan.items() if p.get(key)]
         if len(marked) >= MARKED_REJECT:
@@ -14819,6 +14819,28 @@ MARKED_REJECT = 2  # videos marked sped up (or with ghosts) in review that rejec
 # plan key -> (what the review button marks, the channel's habit it shows)
 REVIEW_MARKS = {'sped_up': ('sped up', 'speeds up its drives'),
                 'ghosts': ('with ghosts', 'joins scenes with dissolves (ghosts: people and cars fading out)')}
+# what the analysis notes when it suspects the same (a hint for the reviewer, not a mark): "sped up? check",
+# "possibly sped up ..."; "possible ghost ...", "fades between scenes (ghosts: ...)", "waits ... cut out (ghosts)?"
+MARK_HINTS = {'sped_up': re.compile(r'sped up', re.I), 'ghosts': re.compile(r'\bghosts?\b', re.I)}
+
+
+def marks_reject(plan, key):
+    """The videos marked `key` (REVIEW_MARKS) in review when they reject their channel, else []: MARKED_REJECT or
+    more, and no fewer than the videos approved in review. Two marked videos rejected a channel whatever else was
+    approved (user, 2026-12-21: freejazzvan, 2 of its 5,000 videos marked sped up, "most of them in the channel are
+    good"). Needs the review decisions, which only the hub's plan has: the sync sends a worker these marks alone."""
+    marked = [p['video'] for p in plan if p.get(key)]
+    approved = sum(any(s.get('decision') == 'approve' for e in p.get('entries', []) for s in e['segments'])
+                   for p in plan if not p.get(key))
+    return marked if len(marked) >= MARKED_REJECT and len(marked) >= approved else []
+
+
+def mark_counts(plan):
+    """For the review page's header, per REVIEW_MARKS key: (videos marked in review, videos the analysis noted)."""
+    return {key: (sum(bool(p.get(key)) for p in plan),
+                  sum(bool(MARK_HINTS[key].search(f"{p.get('note') or ''} {p.get('exclude') or ''}")) for p in plan))
+            for key in REVIEW_MARKS}
+
 
 LOCALITY_FIELDS = ('lat', 'lon', 'gmp', 'population_locality', 'population_country', 'traffic_mortality',
                    'continent', 'locality_aka', 'literacy_rate', 'avg_height', 'med_age', 'gini', 'traffic_index')
@@ -15056,6 +15078,7 @@ input.t-start, input.t-end { width: 62px; font-size: 13px; padding: 2px 4px; }
 button.small { padding: 3px 8px; font-size: 13px; cursor: pointer;
                border: 1px solid #bbb; border-radius: 3px; background: #fafafa; }
 .channel { font-size: 16px; font-weight: 600; margin-bottom: 4px; }
+.markcount { font-size: 12px; font-weight: normal; color: #666; margin-left: 8px; }
 .chplaces { font-size: 12px; color: #555; margin: -2px 0 4px; max-width: 560px; }
 .chplaces a.chplace { color: inherit; text-decoration: underline dotted; cursor: pointer; }
 #vid, #clock { cursor: pointer; }
@@ -15123,7 +15146,11 @@ background:#fff;color:#222;font-size:13px;cursor:pointer}
   <video id="local-player" style="display: none" controls muted playsinline></video>
   <div>
     {% if channel %}<div class="channel">🚕 <a href="{{ channel.url }}" target="_blank" rel="noopener">
-      {{- channel.name }}</a></div>{% endif %}
+      {{- channel.name }}</a>
+      <span class="markcount" title="videos marked in review (they reject the channel only when no fewer are
+        approved) / videos the analysis noted as possibly so">
+        ⏩ sped up {{ mark_counts.sped_up[0] }} marked, {{ mark_counts.sped_up[1] }} noted ·
+        👻 ghosts {{ mark_counts.ghosts[0] }} marked, {{ mark_counts.ghosts[1] }} noted</span></div>{% endif %}
     {% if channel_places %}<div class="chplaces" title="the localities of this channel's videos in the mapping, by
       videos; click one to set it as the locality of the selected video">Earlier videos
       ({{ '{:,}'.format(channel_places.total) }}):
@@ -16679,7 +16706,7 @@ def review(plan_path, port=None):
                                       open_videos=open_videos, approved_hidden=approved_hidden,
                                       locating=len(locating), again=again & set(waiting), again_why=again_why,
                                       local_ready=local_ready,
-                                      channel=channel_link(plan),
+                                      channel=channel_link(plan), mark_counts=mark_counts(plan),
                                       channel_places=channel_places(
                                           Counter(p.get('channel_id') for p in plan if p.get('channel_id'))
                                           .most_common(1)[0][0] if any(p.get('channel_id') for p in plan) else None,
@@ -17154,10 +17181,11 @@ def review(plan_path, port=None):
 
     @app.route('/mark', methods=['POST'])
     def mark():
-        """Mark a video sped up or with ghosts (REVIEW_MARKS) and reject what is left of it; two such videos
-        reject the channel (the fetcher checks before each batch). A marked one marked again is unmarked, its
-        rejected segments open again (not one past an Apply): it stays on the page until the Apply for that (user,
-        2026-12-18), and the next sync takes the mark off its worker's plan too (sync_workers.sync)."""
+        """Mark a video sped up or with ghosts (REVIEW_MARKS) and reject what is left of it; two or more such
+        videos, no fewer than those approved, reject the channel (marks_reject; the fetcher checks before each
+        batch). A marked one marked again is unmarked, its rejected segments open again (not one past an Apply): it
+        stays on the page until the Apply for that (user, 2026-12-18), and the next sync takes the mark off its
+        worker's plan too (sync_workers.sync)."""
         d = request.get_json()
         if d.get('what') not in REVIEW_MARKS:
             return jsonify(error='unknown mark'), 400
@@ -17178,7 +17206,7 @@ def review(plan_path, port=None):
                     seg.pop('decision')
         save(plan)
         n = sum(bool(q.get(d['what'])) for q in plan)
-        return jsonify(ok=True, on=on, marked=n, rejects_channel=on and n >= MARKED_REJECT)
+        return jsonify(ok=True, on=on, marked=n, rejects_channel=on and bool(marks_reject(plan, d['what'])))
 
     @app.route('/vehicle', methods=['POST'])
     def vehicle():
