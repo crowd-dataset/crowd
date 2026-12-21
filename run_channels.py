@@ -565,6 +565,21 @@ def deferred_todo(state, args, kind='multi_city'):
     return todo
 
 
+FINISH_FIRST = 'finish_first'  # a file in a channel's folder: finish this channel before any other (finish_first)
+
+
+def finish_first(state, args):
+    """deferred_todo of the channels whose folder holds FINISH_FIRST and whose own pass is done: their held-back
+    drives (US, several localities, over an hour, highway) before any other channel, so the channel ends (user,
+    2026-12-21: "make sure analysis of this channel is finished", freejazzvan with 545 held back on lin4080). A file,
+    not a channels.json field: a running worker writes its own copy of an entry back after each batch."""
+    urls = {c.get('url') or k.removeprefix('refresh:') for k, c in state.items()
+            if not k.startswith('deferred:') and c.get('status') != 'processing' and c.get('name')
+            and os.path.exists(os.path.join(ROOT, c['name'], FINISH_FIRST))}
+    return [t for kind in ['us', 'multi_city', 'long', 'highway'] if urls
+            for t in deferred_todo(state, args, kind) if t[2] in urls]
+
+
 def check_loop(sync_workers):
     """Every 15 min, which worker is idle or stuck (user, 2026-10-12), shown on the review hub. Its own thread: in
     the sync loop it waited for review_lessons.py and the hourly sync, up to an hour each (2026-12-12: the hub
@@ -749,7 +764,7 @@ def main():
         # (user, 2026-10-20: "assign next phase in the queue to workers when work is done automatically")
         if not queue and args.phases is not None and not args.no_queue:
             queue = going(refresh_todo(state, args, any_phase=True))
-        todo = going(refresh_todo(state, args, only=args.first_phases)) \
+        todo = going(finish_first(state, args)) or going(refresh_todo(state, args, only=args.first_phases)) \
             or [t for t in todo if not in_us(t)] or [t for t in queue if not in_us(t)] \
             or [t for t in todo if in_us(t)] or [t for t in queue if in_us(t)] \
             or (US_LATER and going(deferred_todo(state, args, 'us'))) or going(deferred_todo(state, args)) \
