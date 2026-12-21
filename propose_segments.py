@@ -15029,6 +15029,7 @@ header > div { min-width: 0; }
 #approve-all { padding: 10px 18px; font-size: 15px; border: 0; border-radius: 4px;
                background: #2e7d32; color: #fff; cursor: pointer; }  /* like the two beside it (user, 2026-12-20) */
 #apply:disabled, #approve-all:disabled { background: #9bb; cursor: not-allowed; }
+#apply.ready { box-shadow: 0 0 0 4px #ffb300; transition: box-shadow .3s; }
 #log { font-size: 13px; white-space: pre-wrap; max-width: 520px; }
 main { padding: 10px 20px 40px; max-width: 1400px; }
 .video { background: #fff; border: 1px solid #ddd; border-radius: 6px; padding: 12px 16px; margin: 12px 0; }
@@ -15825,9 +15826,17 @@ function nextOpen(row, otherVideo = false) {
 // video's title under the player once the header grew (user, 2026-10-22)
 new ResizeObserver(() => document.documentElement.style.setProperty(
   '--head', document.querySelector('header').offsetHeight + 'px')).observe(document.querySelector('header'));
+function toApply() {
+  // nothing left to decide on the page: up to the Apply button, outlined a moment (user, 2026-12-21: on a phone the
+  // header with the button scrolls away, and the last decision left the page at the bottom)
+  window.scrollTo({ top: 0, behavior: 'smooth' });
+  const apply = document.getElementById('apply');
+  apply.classList.add('ready');
+  setTimeout(() => apply.classList.remove('ready'), 3000);
+}
 function goToNextOpen(row) {
   const next = nextOpen(row);
-  if (!next) return;
+  if (!next) { toApply(); return; }
   clickedRow = next; clickedDuring = null;  // the keys go on with it
   const target = next.closest('.video') === row.closest('.video') ? next : next.closest('.video');
   target.scrollIntoView({ behavior: 'smooth', block: 'start' });
@@ -16450,8 +16459,10 @@ if (resume) {
   sessionStorage.removeItem('resume');
   history.scrollRestoration = 'manual';  // otherwise the browser's own scroll restore wins after loading
   const row = resume.video && document.querySelector(`tr.seg[data-video="${resume.video}"]`);
-  const scroll = () => row ? row.closest('.video').scrollIntoView({ block: 'start' })
-                           : window.scrollTo(0, resume.y || 0);
+  // reloaded with every segment shown decided (Reject video, a mark): at the Apply button, as after a decision
+  const done = !document.querySelector('tr.seg:not(.applied):not(.approve):not(.reject)');
+  const scroll = () => done ? toApply() : row ? row.closest('.video').scrollIntoView({ block: 'start' })
+                                        : window.scrollTo(0, resume.y || 0);
   scroll();
   window.addEventListener('load', () => setTimeout(scroll, 50));
   if (resume.video) play(resume.video, resume.t);
