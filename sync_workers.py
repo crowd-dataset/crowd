@@ -316,7 +316,7 @@ def sync(host):
         # videos marked sped up or with ghosts in review here go back to the worker when they reject the channel
         # (ps.marks_reject: not two among many approved, user 2026-12-21), and it stops it there; a mark taken off
         # here, or no longer rejecting, comes off there too (user, 2026-12-18: one marked by mistake)
-        for key in ps.REVIEW_MARKS:
+        for key in ps.CHANNEL_MARKS:  # walks and slowed down stay here (labels; user, 2026-12-21)
             marked = sorted(ps.marks_reject(local, key))
             if set(marked) != {q['video'] for q in plan if q.get(key)}:
                 ssh(host, f"cd {rem} && .venv/bin/python -c \"import json, propose_segments as ps\n"
