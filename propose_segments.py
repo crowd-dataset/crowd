@@ -10,6 +10,7 @@ import argparse
 import ast
 import atexit
 import contextlib
+import csv
 import datetime
 import fcntl
 import glob
@@ -13725,7 +13726,8 @@ def process_channel(url, country, out_dir, pause_s=15, limit=None, download=True
         return plan_path
     # marked in review ("Sped up", "Ghosts" on the review page): a channel's editing habit, so two such videos
     # reject it; a worker's plan has only the marks the hub's review says reject (marks_reject, sent by the sync)
-    for key, (what, habit) in REVIEW_MARKS.items():
+    for key in CHANNEL_MARKS:
+        what, habit = REVIEW_MARKS[key]
         marked = [v for v, p in plan.items() if p.get(key)]
         if len(marked) >= MARKED_REJECT:
             print(f'Stopped early: {len(marked)} videos marked {what} in review ({", ".join(marked[:5])}): this '
@@ -14828,12 +14830,44 @@ DEAD_CHANNEL_MIN = 30
 NOT_ANALYSED = re.compile(r'title mentions|minimum|^held back|^unavailable|^could not analyse|^portrait|'
                           r'title names|^a drive from one town|^highway driving', re.I)
 MARKED_REJECT = 2  # videos marked sped up (or with ghosts) in review that reject their channel (user, 2026-10-10)
-# plan key -> (what the review button marks, the channel's habit it shows)
+# plan key -> (what the review button marks, the channel's habit it shows); each rejects its video. Walk and slowed
+# down added for the labels (user, 2026-12-21), and they reject no channel: CHANNEL_MARKS do
 REVIEW_MARKS = {'sped_up': ('sped up', 'speeds up its drives'),
-                'ghosts': ('with ghosts', 'joins scenes with dissolves (ghosts: people and cars fading out)')}
+                'ghosts': ('with ghosts', 'joins scenes with dissolves (ghosts: people and cars fading out)'),
+                'walk': ('a walk', 'films walks'),
+                'slowed': ('slowed down', 'slows down its drives')}
+CHANNEL_MARKS = ('sped_up', 'ghosts')
+MARK_HEADS = {'sped_up': '⏩ sped up', 'ghosts': '👻 ghosts', 'walk': '🚶 walk', 'slowed': '🐢 slowed down'}
 # what the analysis notes when it suspects the same (a hint for the reviewer, not a mark): "sped up? check",
-# "possibly sped up ..."; "possible ghost ...", "fades between scenes (ghosts: ...)", "waits ... cut out (ghosts)?"
-MARK_HINTS = {'sped_up': re.compile(r'sped up', re.I), 'ghosts': re.compile(r'\bghosts?\b', re.I)}
+# "possibly sped up ..."; "possible ghost ...", "fades between scenes (ghosts: ...)", "waits ... cut out (ghosts)?";
+# WALK_HINT; slow motion is not looked for (none noted)
+MARK_HINTS = {'sped_up': re.compile(r'sped up', re.I), 'ghosts': re.compile(r'\bghosts?\b', re.I),
+              'walk': re.compile(re.escape(WALK_HINT)), 'slowed': re.compile(r'slow(ed)?[ -]?(down|motion)', re.I)}
+# every mark set or taken off in review, one row each (user, 2026-12-21: "note all videos that i label as
+# speed-up/walk/ghosts/slow down. in the future they may be used to train detectors"); the hub's batches only
+LABELS = os.path.join(os.path.dirname(os.path.abspath(__file__)), '_output', 'proposals', 'review_labels.csv')
+LABEL_FIELDS = ('at', 'video', 'label', 'on', 'position_s', 'batch', 'channel_id', 'title', 'vehicle_type',
+                'locality', 'segments', 'note')
+
+
+def log_label(p, key, on, batch, position=None):
+    """Append a mark of video plan entry p (REVIEW_MARKS key; on False: taken off) to LABELS, with what a detector's
+    training may want: where the player was when marked (s, if this video played), its proposed segments
+    (start-end s, decision), locality, title and the analysis note."""
+    segs = ' '.join(f"{s['start']:g}-{s['end']:g}:{s.get('decision') or 'open'}"
+                    for e in p.get('entries', []) for s in e['segments'])
+    loc = next((e.get('locality') for e in p.get('entries', []) if e.get('locality')), '')
+    row = dict(at=datetime.datetime.now().isoformat(timespec='seconds'), video=p['video'], label=key, on=int(on),
+               position_s='' if position is None else round(float(position), 1), batch=batch,
+               channel_id=p.get('channel_id', ''), title=p.get('title', ''), vehicle_type=p.get('vehicle_type', ''),
+               locality=loc if isinstance(loc, str) else json.dumps(loc), segments=segs, note=p.get('note') or '')
+    with open(LABELS, 'a', newline='') as f:
+        fcntl.flock(f, fcntl.LOCK_EX)
+        new = f.tell() == 0
+        w = csv.DictWriter(f, fieldnames=LABEL_FIELDS)
+        if new:
+            w.writeheader()
+        w.writerow(row)
 
 
 def marks_reject(plan, key):
@@ -14848,10 +14882,11 @@ def marks_reject(plan, key):
 
 
 def mark_counts(plan):
-    """For the review page's header, per REVIEW_MARKS key: (videos marked in review, videos the analysis noted)."""
-    return {key: (sum(bool(p.get(key)) for p in plan),
+    """For the review page's header, per REVIEW_MARKS key: (its words, videos marked in review, videos the analysis
+    noted)."""
+    return {key: (head, sum(bool(p.get(key)) for p in plan),
                   sum(bool(MARK_HINTS[key].search(f"{p.get('note') or ''} {p.get('exclude') or ''}")) for p in plan))
-            for key in REVIEW_MARKS}
+            for key, head in MARK_HEADS.items()}
 
 
 LOCALITY_FIELDS = ('lat', 'lon', 'gmp', 'population_locality', 'population_country', 'traffic_mortality',
@@ -15218,10 +15253,10 @@ background:#fff;color:#222;font-size:13px;cursor:pointer}
       : `${location.protocol}//${location.hostname}:8770/`;</script>
     {% if channel %}🚕 <a href="{{ channel.url }}" target="_blank" rel="noopener">
       {{- channel.name }}</a>
-      <span class="markcount" title="videos marked in review (they reject the channel only when no fewer are
-        approved) / videos the analysis noted as possibly so">
-        ⏩ sped up {{ mark_counts.sped_up[0] }} marked, {{ mark_counts.sped_up[1] }} noted ·
-        👻 ghosts {{ mark_counts.ghosts[0] }} marked, {{ mark_counts.ghosts[1] }} noted</span>{% endif %}</div>
+      <span class="markcount" title="videos marked in review (sped up or with ghosts reject the channel only when
+        no fewer are approved; walks and slowed down never) / videos the analysis noted as possibly so">
+        {% for key, (head, marked, noted) in mark_counts.items() %}{{ head }} {{ marked }} marked,
+        {{ noted }} noted{{ ' · ' if not loop.last }}{% endfor %}</span>{% endif %}</div>
     {% if channel_places %}<div class="chplaces" title="the localities of this channel's videos in the mapping, by
       videos; click one to set it as the locality of the selected video">Earlier videos
       ({{ '{:,}'.format(channel_places.total) }}):
@@ -15412,6 +15447,16 @@ write all approved segments to the mapping">Approve all and apply</button>
                  'scenes joined with a dissolve (people or cars fade out mid-picture): rejects this video; such '
                  'videos reject the channel when no fewer are approved' }}"
           >{{ '👻 Ghosts ✓' if p.ghosts else '👻 Ghosts' }}</button>
+  <button class="small" data-video="{{ p.video }}" onclick="markWalk(this)"
+          title="{{ 'marked a walk: click to unmark (its rejected segments open again)' if p.walk else
+                 'filmed walking, not from a vehicle: rejects this video (noted for training detectors; the '
+                 'channel stays)' }}"
+          >{{ '🚶 Walk ✓' if p.walk else '🚶 Walk' }}</button>
+  <button class="small" data-video="{{ p.video }}" onclick="markSlowed(this)"
+          title="{{ 'marked slowed down: click to unmark (its rejected segments open again)' if p.slowed else
+                 'the footage plays slower than real time: rejects this video (noted for training detectors; the '
+                 'channel stays)' }}"
+          >{{ '🐢 Slowed down ✓' if p.slowed else '🐢 Slowed down' }}</button>
   {% for t in (p.removed_splits or []) | unique | sort %}<button class="small" data-video="{{ p.video }}"
     data-at="{{ t }}" onclick="putSplitBack(this)" title="split the segment that contains {{ '%d:%02d' % (t // 60,
     t % 60) }} there again (a split removed earlier)">↺ split at {{ '%d:%02d' % (t // 60, t % 60) }}</button>
@@ -16348,8 +16393,11 @@ async function addLocality(btn) {
   reloadKeepingPlace();
 }
 async function markVideo(btn, what, label) {
+  // where the player is in this video, if it plays it: noted with the label (review_labels.csv)
+  const v = btn.dataset.video;
+  const position = ytReady && playingVideo() === v ? ytPlayer.getCurrentTime() : null;
   const res = await fetch('mark', { method: 'POST', headers: { 'Content-Type': 'application/json' },
-                                    body: JSON.stringify({ video: btn.dataset.video, what: what }) });
+                                    body: JSON.stringify({ video: v, what: what, position: position }) });
   if (!res.ok) { alert((await res.json()).error); return; }
   const out = await res.json();
   if (out.rejects_channel) alert(`${out.marked} videos of this channel are marked ${label}: the fetcher rejects ` +
@@ -16361,6 +16409,8 @@ async function markVideo(btn, what, label) {
 }
 const markSpedUp = btn => markVideo(btn, 'sped_up', 'sped up');
 const markGhosts = btn => markVideo(btn, 'ghosts', 'with ghosts');
+const markWalk = btn => markVideo(btn, 'walk', 'a walk');
+const markSlowed = btn => markVideo(btn, 'slowed', 'slowed down');
 async function undoRedo(btn, what) {
   const res = await fetch(what, { method: 'POST', headers: { 'Content-Type': 'application/json' },
                                   body: JSON.stringify({ video: btn.dataset.video }) });
@@ -17265,11 +17315,11 @@ def review(plan_path, port=None):
 
     @app.route('/mark', methods=['POST'])
     def mark():
-        """Mark a video sped up or with ghosts (REVIEW_MARKS) and reject what is left of it; two or more such
-        videos, no fewer than those approved, reject the channel (marks_reject; the fetcher checks before each
-        batch). A marked one marked again is unmarked, its rejected segments open again (not one past an Apply): it
-        stays on the page until the Apply for that (user, 2026-12-18), and the next sync takes the mark off its
-        worker's plan too (sync_workers.sync)."""
+        """Mark a video sped up, with ghosts, a walk or slowed down (REVIEW_MARKS) and reject what is left of it,
+        noted in LABELS; two or more sped up or with ghosts, no fewer than those approved, reject the channel
+        (CHANNEL_MARKS, marks_reject; the fetcher checks before each batch). A marked one marked again is unmarked,
+        its rejected segments open again (not one past an Apply): it stays on the page until the Apply for that
+        (user, 2026-12-18), and the next sync takes the mark off its worker's plan too (sync_workers.sync)."""
         d = request.get_json()
         if d.get('what') not in REVIEW_MARKS:
             return jsonify(error='unknown mark'), 400
@@ -17286,11 +17336,14 @@ def review(plan_path, port=None):
             for seg in e['segments']:
                 if on and not seg.get('applied'):
                     seg['decision'] = 'reject'
-                elif not on and seg.get('decision') == 'reject' and not seg.get('done'):
+                elif (not on and seg.get('decision') == 'reject' and not seg.get('done')
+                      and not any(p.get(k) for k in REVIEW_MARKS)):  # nor while another mark stays
                     seg.pop('decision')
         save(plan)
+        log_label(p, d['what'], on, os.path.basename(plan_dir), d.get('position'))
         n = sum(bool(q.get(d['what'])) for q in plan)
-        return jsonify(ok=True, on=on, marked=n, rejects_channel=on and bool(marks_reject(plan, d['what'])))
+        return jsonify(ok=True, on=on, marked=n, rejects_channel=on and d['what'] in CHANNEL_MARKS
+                       and bool(marks_reject(plan, d['what'])))
 
     @app.route('/vehicle', methods=['POST'])
     def vehicle():
