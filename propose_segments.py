@@ -15093,6 +15093,9 @@ button.small { padding: 3px 8px; font-size: 13px; cursor: pointer;
                border: 1px solid #bbb; border-radius: 3px; background: #fafafa; }
 .channel { font-size: 16px; font-weight: 600; margin-bottom: 4px; }
 .markcount { font-size: 12px; font-weight: normal; color: #666; margin-left: 8px; }
+.channel a.tohub { display: inline-block; margin-right: 8px; padding: 2px 10px; font-size: 13px; font-weight: normal;
+                   border: 1px solid #9bb4d8; border-radius: 14px; background: #f3f6ff; }
+.channel a.tohub:hover { text-decoration: none; background: #e3ebff; }
 .chplaces { font-size: 12px; color: #555; margin: -2px 0 4px; max-width: 560px; }
 .chplaces a.chplace { color: inherit; text-decoration: underline dotted; cursor: pointer; }
 #vid, #clock { cursor: pointer; }
@@ -15141,6 +15144,7 @@ background:#fff;color:#222;font-size:13px;cursor:pointer}
   .video, tr.seg { scroll-margin-top: calc(56.25vw + 8px); }
   .keyhelp { display: none; }
   .clock { font-size: 16px; }
+  .channel a.tohub { padding: 7px 14px; font-size: 15px; margin-bottom: 4px; }
   .chplaces { font-size: 13px; line-height: 1.6; }
   #apply, #approve-all, #reject-channel { display: block; width: 100%; margin: 6px 0; padding: 12px; font-size: 16px; }
   #log { max-width: 100%; }
@@ -15208,12 +15212,16 @@ background:#fff;color:#222;font-size:13px;cursor:pointer}
   <div id="player"></div>
   <video id="local-player" style="display: none" controls muted playsinline></video>
   <div>
-    {% if channel %}<div class="channel">🚕 <a href="{{ channel.url }}" target="_blank" rel="noopener">
+    <div class="channel"><a id="to-hub" class="tohub" href="/" title="back to the hub's list of batches">← Hub</a>
+    <script>// the hub: port 8770 on the TU/e network; through the tunnel this page is the hub's /b/PORT/
+    document.getElementById('to-hub').href = location.pathname.startsWith('/b/') ? '/'
+      : `${location.protocol}//${location.hostname}:8770/`;</script>
+    {% if channel %}🚕 <a href="{{ channel.url }}" target="_blank" rel="noopener">
       {{- channel.name }}</a>
       <span class="markcount" title="videos marked in review (they reject the channel only when no fewer are
         approved) / videos the analysis noted as possibly so">
         ⏩ sped up {{ mark_counts.sped_up[0] }} marked, {{ mark_counts.sped_up[1] }} noted ·
-        👻 ghosts {{ mark_counts.ghosts[0] }} marked, {{ mark_counts.ghosts[1] }} noted</span></div>{% endif %}
+        👻 ghosts {{ mark_counts.ghosts[0] }} marked, {{ mark_counts.ghosts[1] }} noted</span>{% endif %}</div>
     {% if channel_places %}<div class="chplaces" title="the localities of this channel's videos in the mapping, by
       videos; click one to set it as the locality of the selected video">Earlier videos
       ({{ '{:,}'.format(channel_places.total) }}):
