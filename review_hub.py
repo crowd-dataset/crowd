@@ -42,6 +42,7 @@ PAGE = """<!doctype html><html><head><meta charset="utf-8"><title>Batches to rev
 <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22>
 <text y=%22.9em%22 font-size=%2290%22>🚙</text></svg>">
 <meta http-equiv="refresh" content="3600">
+<meta name="viewport" content="width=device-width, initial-scale=1">
 <style>
 body{font:15px system-ui,sans-serif;margin:24px;max-width:760px;color:#222}
 a.b{display:flex;justify-content:space-between;padding:12px 16px;margin:8px 0;border:1px solid #ccc;
@@ -84,6 +85,18 @@ html[data-theme=dark] .leaflet-container,html[data-theme=dark] .locmap,html[data
 {filter:invert(1) hue-rotate(180deg)}
 #theme{position:fixed;right:12px;bottom:12px;z-index:9999;padding:6px 10px;border:1px solid #bbb;border-radius:16px;
 background:#fff;color:#222;font-size:13px;cursor:pointer}
+/* phones (iPhone 13 mini: 375 px wide; user, 2026-12-21): one column, rows and buttons big enough for a thumb */
+@media (max-width:600px){
+body{margin:10px 10px 56px;font-size:16px}h2{font-size:19px;margin:8px 0}
+a.b{flex-direction:column;gap:4px;padding:12px;margin:6px 0}a.b>span:last-child{color:#555;font-size:14px}
+.acts{flex-direction:column}button.g{padding:13px 8px;font-size:16px;white-space:normal}
+p.ok,p.load{font-size:14px;line-height:1.5}
+table.days{font-size:13px}table.days td,table.days th{padding:4px 5px}table.days td.bar{display:none}
+table.days th:last-child,table.days tr.sum td:last-child{display:none}
+.copy{flex-direction:column}.copy code{width:100%;box-sizing:border-box}
+#pop{left:8px;right:8px;top:8px;transform:none;max-width:none}
+#theme{padding:8px 12px}
+}
 </style>
 <script>
 // dark unless switched to light; a cookie, not localStorage: the hub and each review page run on their own port,
