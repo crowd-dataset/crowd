@@ -14996,6 +14996,7 @@ def locality_signs(p):
 
 REVIEW_HTML = """<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{% if channel %}{{ channel.name }} · {% endif %}Review proposals</title>
 <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22>
 <text y=%22.9em%22 font-size=%2290%22>🚕</text></svg>">
@@ -15116,6 +15117,55 @@ html[data-theme=dark] .leaflet-container,html[data-theme=dark] .locmap,html[data
 {filter:invert(1) hue-rotate(180deg)}
 #theme{position:fixed;right:12px;bottom:12px;z-index:9999;padding:6px 10px;border:1px solid #bbb;border-radius:16px;
 background:#fff;color:#222;font-size:13px;cursor:pointer}
+/* phones (iPhone 13 mini: 375 px wide; user, 2026-12-21): only the player stays at the top, full width, and the
+   rest of the header scrolls; each segment row wraps into lines of thumb-sized buttons; inputs at 16 px, as iOS
+   zooms the page in on a smaller one */
+@media (max-width: 600px) {
+  body { font-size: 16px; }
+  header { display: contents; }
+  #player, #local-player { position: sticky; top: 0; z-index: 2; width: 100%; display: block; }
+  header > div { padding: 8px 10px; background: #fff; border-bottom: 1px solid #ddd; }
+  .video, tr.seg { scroll-margin-top: calc(56.25vw + 8px); }
+  .keyhelp { display: none; }
+  .clock { font-size: 16px; }
+  .chplaces { font-size: 13px; line-height: 1.6; }
+  #apply, #approve-all, #reject-channel { display: block; width: 100%; margin: 6px 0; padding: 12px; font-size: 16px; }
+  #log { max-width: 100%; }
+  main { padding: 4px 6px 60px; }
+  .video { padding: 10px; margin: 8px 0; gap: 8px; grid-template-columns: minmax(0, 1fr); }
+  .video .main { min-width: 0; overflow-wrap: anywhere; }
+  .video h3 { font-size: 16px; line-height: 1.3; }
+  label.vehicle { display: block; margin: 6px 0 0; }
+  .desc { max-height: 280px; }
+  input, select, textarea { font-size: 16px !important; }
+  button.small { padding: 8px 11px; font-size: 15px; margin: 2px 0; }
+  table, tbody { display: block; width: 100%; }
+  tr.seg, tr.split, tr.addrow { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; padding: 6px 4px; }
+  tr.seg { border-top: 1px solid #ddd; }
+  tr.entryhead, tr.entryhead td { display: block; }
+  tr.seg td, tr.split td, tr.addrow td { border: 0; padding: 0; display: block; }
+  tr.split td:first-child { max-width: none; flex-basis: 100%; }
+  td.times { flex-basis: 100%; font-size: 16px; }
+  tr.seg td:nth-child(4) { flex: 1 1 100%; display: flex; gap: 8px; }  /* Approve, Reject: half the width each */
+  tr.seg td:nth-child(4) button { flex: 1; padding: 12px; font-size: 16px; }
+  input.t-start, input.t-end { width: 66px; }
+  input.at { width: 64px; }
+  .seg.approve, .seg.reject, .seg.applied { border-radius: 4px; }
+  .seg.approve { background: #e8f6ea; } .seg.reject { background: #fbe9e9; } .seg.applied { background: #e3ecf8; }
+  .locbox { gap: 6px; }
+  .locbox .locwrap, .locbox .loc-name { flex: 1 1 100%; width: 100%; box-sizing: border-box; }
+  .locbox .loc-state, .locbox .loc-country { flex: 1 1 40%; min-width: 0; }
+  .loc-suggestions { min-width: 0; width: 100%; }
+  .loc-suggestions div { padding: 10px; font-size: 16px; }
+  .locrow { flex-wrap: wrap; }
+  .locmap, .locmap:has(.leafmap) { width: 100%; white-space: normal; }
+  .locmap .leafmap { width: 100%; height: 220px; box-sizing: border-box; }
+  .locsigns { flex-wrap: wrap; }
+  .locsigns figure { flex: 1 1 45%; min-width: 0; }
+  .routemap { height: 240px; }
+  .townsign { flex-wrap: wrap; }
+  #theme { bottom: 8px; right: 8px; padding: 8px 12px; }
+}
 </style>
 <script>
 // dark unless switched to light; a cookie, not localStorage: the hub and each review page run on their own port,
@@ -15161,7 +15211,8 @@ background:#fff;color:#222;font-size:13px;cursor:pointer}
       <a id="vid-yt" href="#" target="_blank" rel="noopener" title="open on YouTube here">↗</a>
       <span id="vid-copied"></span> <span id="local-note"></span></div>
     <div class="clock">Time: <span id="clock" title="click to copy">0:00</span> <span id="copied"></span></div>
-    <div class="keys">Keys for the outlined segment (the one clicked last): <b>A</b> start here · <b>S</b> end here ·
+    <div class="keys keyhelp">Keys for the outlined segment (the one clicked last): <b>A</b> start here ·
+      <b>S</b> end here ·
       <b>D</b> whole video · <b>Q</b> day · <b>W</b> night · <b>F</b> split time here · <b>C</b> copy the time ·
       <b>V</b> copy the video and time · <b>B</b> copy the video's ID · <b>E</b> approve ·
       <b>R</b> reject (both then on to the next) ·
@@ -15332,12 +15383,14 @@ write all approved segments to the mapping">Approve all and apply</button>
           title="reject every segment of this video">Reject video</button>
   <button class="small" data-video="{{ p.video }}" onclick="markSpedUp(this)"
           title="{{ 'marked sped up: click to unmark (its rejected segments open again)' if p.sped_up else
-                 'the footage plays faster than real time: rejects this video; two such videos reject the channel' }}"
+                 'the footage plays faster than real time: rejects this video; such videos reject the channel '
+                 'when no fewer are approved' }}"
           >{{ '⏩ Sped up ✓' if p.sped_up else '⏩ Sped up' }}</button>
   <button class="small" data-video="{{ p.video }}" onclick="markGhosts(this)"
           title="{{ 'marked with ghosts: click to unmark (its rejected segments open again)' if p.ghosts else
-                 'scenes joined with a dissolve (people or cars fade out mid-picture): rejects this video; two such '
-                 'videos reject the channel' }}">{{ '👻 Ghosts ✓' if p.ghosts else '👻 Ghosts' }}</button>
+                 'scenes joined with a dissolve (people or cars fade out mid-picture): rejects this video; such '
+                 'videos reject the channel when no fewer are approved' }}"
+          >{{ '👻 Ghosts ✓' if p.ghosts else '👻 Ghosts' }}</button>
   {% for t in (p.removed_splits or []) | unique | sort %}<button class="small" data-video="{{ p.video }}"
     data-at="{{ t }}" onclick="putSplitBack(this)" title="split the segment that contains {{ '%d:%02d' % (t // 60,
     t % 60) }} there again (a split removed earlier)">↺ split at {{ '%d:%02d' % (t // 60, t % 60) }}</button>
