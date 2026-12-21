@@ -8157,6 +8157,32 @@ def _title_locality(title, df, exact_case=False, word_needs_state=False, cases=N
                       and re.match(rf',\s*(?:{loc[1]}|(?i:{re.escape(STATE_NAMES[loc[1]])}))\b', title[b:])}
         if len(with_state) == 1:
             found = with_state
+    # a name run on by a capitalised word of no English is part of a longer name when the title names a place far
+    # from it: "Doha Night drive - Medina Centrale" (a square in Doha) is no Medina, Saudi Arabia, and Doha stands
+    # alone ("Night" is English, "Columbia MD" a state code; dVh0Upj1ssA; user, 2026-12-21: "Doha in title")
+    # (not in a trip's title: "Calais to Croatia by Car - ... A4 Verona Sud" is no Calais)
+    if len(found) > 1 and not re.search(r'\bto\b|→|->|》', title, re.IGNORECASE):
+        # (a country, state or province after it is its own: "Sydney Australia", "Winnipeg Manitoba")
+        regions = _country_keys() | {_name_key(x) for x in add_video.US_STATE_CODES} | {
+            k for loc in found for k in provinces(loc[2])}
+
+        def run_on(loc):
+            return all((m := re.match(r'\s+([A-Z][a-zß-ÿ]{2,})\b', title[b:]))
+                       and m.group(1).lower() not in COMMON_WORDS | NOT_PLACE and _name_key(m.group(1)) not in regions
+                       for o, (a, b) in spanned if o == loc)
+
+        def far(loc, other):
+            r1, r2 = (add_video.get_existing_locality_row(df, *x)[1] for x in (loc, other))
+            return r1 is None or r2 is None or _km(float(r1['lat']), float(r1['lon']), float(r2['lat']),
+                                                   float(r2['lon'])) > PAIR_KM
+
+        def first(loc):
+            return min(a for o, (a, b) in spanned if o == loc)
+        # (after the place standing alone: "Warrnambool Victoria", "Melbourne Bayside ... Brighton" keep theirs)
+        alone = {loc for loc in found if not run_on(loc)}
+        if alone and alone != found:
+            found = {loc for loc in found if loc in alone or not all(far(loc, o) for o in alone)
+                     or not any(first(o) < first(loc) for o in alone)}
     if len(found) > 1 and len({loc[0] for loc in found}) == 1:  # namesakes: a big city beats small towns
         pop = {loc: float(pd.to_numeric(df.loc[(df['locality'] == loc[0]) & (df['country'] == loc[2])
                                                & ((df['state'] == loc[1]) if loc[1] else df['state'].isna()),
@@ -10925,6 +10951,11 @@ def drive_title(title, description, channel=None):
     does ("Location: Minokamo to Yaotsu,Gifu,Japan" under "Drive in Japan | Rain Sounds Therapy", qBRUPhoFeTQ;
     "Driving from Kani to Shintabisokobashi (Yaotsu),Gifu,Japan", UtxD2cN4iTo; user, 2026-10-19)."""
     title = title or ''
+    # a double angle bracket as the arrow, when it closes no 《: "Dashcam Beelden Zaandam 》Amsterdam Via: A7,A8 en
+    # A10." (TBtMD-aEW0w and 37 more of wegeninnederlanddutchroadvideo; user, 2026-12-21: "drive between 2 towns")
+    # (and the roads after "Via", which ran on into the last town's name: "Amsterdam Via")
+    if '》' in title and '《' not in title:
+        title = re.sub(r'\s+via\b:?.*$', '', re.sub(r'\s*-*》\s*', ' → ', title), flags=re.IGNORECASE)
     if ends := bus_title_ends(title, channel):
         return f'from {ends[0]} to {ends[1]}'
     if any(r.search(english_states(title)) for r in FROM_TO):
@@ -12487,6 +12518,83 @@ def town_sign_events(read, places):
     return out
 
 
+# a town's name shown on and on while the drive goes, LABEL_S or longer (a road sign passes in a few seconds), is
+# the video's own label for the town it drives in: helveticwalkers' "Sempach" 141-197 s, "Eschenbach" 736-892 s, ...
+# (of the reviewed videos' town names read 10 s or more, the labels lasted 40-515 s, signs 10-22 s; a name read with
+# another one at the same time is a direction sign: "Kassel", "Dortmund", "Oberhausen" for 70 s in a jam)
+# "Adligenswil" (22qQEbswdpE; user, 2026-12-21: "names of cities are shown as labels on top of video"). Two such
+# towns or more in a video set its localities, each from its label until the next one's; they beat the town signs
+LABEL_S, LABEL_FILL, LABEL_JOIN_S, LABEL_MARK_SHARE, LABEL_WORD_KM = 30, 0.6, 60, 0.3, 15
+
+
+def label_events(read, places):
+    """[(start s, end s, place name, place)] of the town labels among a video's read texts (read_signs:
+    {second: [texts]}, a frame each half second): a place of places named exactly, read LABEL_FILL of the frames of
+    a run of LABEL_S or more, none half the time with another's; runs of one name within LABEL_JOIN_S one label.
+    A name read in LABEL_MARK_SHARE of all
+    frames is the channel's mark, and an English word ("Rain") counts only within LABEL_WORD_KM of the labels before
+    and after it (Rain, LU between Sempach and Eschenbach; no weather caption). Of places of one name, the one
+    nearest the other labels' towns."""
+    times = sorted(read, key=float)
+    if not times:
+        return []
+    at = {}
+    for t in times:
+        for name in {n for x in read[t] if (n := _sign_place(x.strip(' .,:;!_-'), places))}:
+            at.setdefault(name, []).append(float(t))
+    runs = []
+    for name, ts in at.items():
+        if len(ts) >= LABEL_MARK_SHARE * len(times):
+            continue
+        start = prev = ts[0]
+        n = 1
+        for t in ts[1:] + [float('inf')]:
+            if t - prev <= 1.5:
+                prev, n = t, n + 1
+                continue
+            if prev - start >= LABEL_S and n >= LABEL_FILL * ((prev - start) / 0.5 + 1):
+                runs.append([start, prev, name])
+            start = prev = t
+            n = 1
+    runs = [r for r in runs if not any(o is not r and o[2] != r[2] and min(o[1], r[1]) - max(o[0], r[0])
+                                       >= 0.5 * min(o[1] - o[0], r[1] - r[0]) for o in runs)]
+    runs.sort()
+    joined = []
+    for r in runs:
+        if joined and joined[-1][2] == r[2] and r[0] - joined[-1][1] <= LABEL_JOIN_S:
+            joined[-1][1] = r[1]
+        else:
+            joined.append(r)
+    # (a label read a moment before its run, shorter, joins it: Buchrain 1123-1130 s, then 1172-1322 s)
+    for name, ts in at.items():
+        for r in joined:
+            if r[2] == name:
+                early = [t for t in ts if r[0] - LABEL_JOIN_S <= t < r[0]]
+                if len(early) >= 4:
+                    r[0] = min(early)
+    pos = {}
+    for x in places:  # (places of one name: the nearest counts, Rain, LU and not the hamlet Rain near Zürich)
+        pos.setdefault(x[0], []).append((x[2], x[3]))
+    out = []
+    for i, (a, b, name) in enumerate(joined):
+        if ordinary(name):
+            near = [joined[j][2] for j in (i - 1, i + 1) if 0 <= j < len(joined) and not ordinary(joined[j][2])]
+            if not near or any(min(_km(*p, *q) for p in pos[name] for q in pos[o]) > LABEL_WORD_KM for o in near):
+                continue
+        out.append((a, b, name))
+    if len({x[2] for x in out}) < 2:
+        return []
+    # of places of one name, the one nearest the other labels' towns
+    by = {}
+    for x in places:
+        by.setdefault(x[0], []).append(x)
+
+    def where(name):
+        others = [q for o in {x[2] for x in out} if o != name for q in pos[o]]
+        return min(by[name], key=lambda x: min((_km(x[2], x[3], *q) for q in others), default=0))
+    return [(a, b, name, where(name)) for a, b, name in out]
+
+
 def _sign_place(word, places):
     """The place a word read on a sign names exactly (letters only, ß as ss), else None."""
     w = _sign_key(word)
@@ -12619,8 +12727,18 @@ def town_sign_split(p, sig_path, df, home=None):
         # OpenStreetMap's "Malans GR" is the mapping's Malans of GR
         return [re.sub(rf'\s+{re.escape(state)}$', '', name) if state else name, state, there]
     read = json.loads(str(np.load(sig_path)['signs']))
-    ev = []
-    for t, what, name in town_sign_events(read, places):
+    if labels := label_events(read, places):  # the video's own labels of its towns (LABEL_S): they decide
+        for *_, name, x in labels:
+            kind[name], pos[name] = x[1], (x[2], x[3])
+        last = max(g['end'] for g in segs)
+        stretches = [(int(a), int(labels[i + 1][0] if i + 1 < len(labels) else last), locality(name))
+                     for i, (a, _, name, _) in enumerate(labels)]
+        signs = [[[int(a), 'start']] for a, *_ in labels]
+        source = 'on-screen labels'
+        ev = []
+    else:
+        source, ev = 'town signs', []
+    for t, what, name in ([] if labels else town_sign_events(read, places)):
         if kind.get(name) == 'hamlet' and not any(_same_name(n, name) for n in rows['locality']):
             # a hamlet's sign names its Gemeinde under it: the drive is in that ("Kasernen / Gde. Berg",
             # 35ao15Ju1Nk; user, 2026-10-27)
@@ -12630,8 +12748,9 @@ def town_sign_split(p, sig_path, df, home=None):
             if not name:
                 continue
         ev.append((t, what, name))
-    ev = _reachable_signs(ev, segs, first, at or home, kind, pos, df, titled, p.get('title') or '')
-    stretches, signs = [], []
+    if not labels:
+        ev = _reachable_signs(ev, segs, first, at or home, kind, pos, df, titled, p.get('title') or '')
+        stretches, signs = [], []
     for i, (t, what, name) in enumerate(ev):
         # with no locality to keep, a segment after a sign is in its town as long as its stretch could run: the
         # drive entered Kasernen (Gemeinde Berg) at 13:42, its segment starts at 15:01 after a rural cut
@@ -12678,7 +12797,7 @@ def town_sign_split(p, sig_path, df, home=None):
             e['signs'] = sorted({tuple(x) for x in e.get('signs', []) + read})
     p['signs_from'] = ents  # for the chapters, which name the towns better when they do (JszmgYHlqug)
     p['entries'] = towns
-    p['note'] = (f"{p.get('note') or ''}; localities from the town signs (check them): " + ', '.join(
+    p['note'] = (f"{p.get('note') or ''}; localities from the {source} (check them): " + ', '.join(
         f'{loc[0]} from {a // 60}:{a % 60:02d}' for a, _, loc in stretches)).lstrip('; ')
     return True
 
@@ -14414,7 +14533,8 @@ def process_channel(url, country, out_dir, pause_s=15, limit=None, download=True
                 p['note'] = re.sub(r'; the title names [^;]*: set the locality', '', f"; {p['note'] or ''}")
                 p['note'] = p['note'].lstrip('; ')
             if signs_from:
-                p['note'] = re.sub(r'; localities from the town signs \(check them\): [^;]*', '', p['note'] or '')
+                p['note'] = re.sub(r'; localities from the (?:town signs|on-screen labels) \(check them\): [^;]*', '',
+                                   p['note'] or '')
             if not stretches:
                 continue
             e = p['entries'][0]
@@ -15017,7 +15137,7 @@ def apply_segments(video_id, locality, state, country, segments, vehicle_type, u
             raise RuntimeError(f'{video_id} {seg}: {msg}')
 
 
-SIGN_NOTE = re.compile(r'localities from the town signs \(check them\): ([^;]*)')
+SIGN_NOTE = re.compile(r'localities from the (?:town signs|on-screen labels) \(check them\): ([^;]*)')
 SIGN_SHOWN = 4  # sign frames shown under a locality at most
 
 
