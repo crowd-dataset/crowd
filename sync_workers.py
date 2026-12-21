@@ -313,10 +313,11 @@ def sync(host):
         # the reviews here say the channel opens with highlights: the worker starts its videos after them
         if local and ps.montage_channel({q['video']: q for q in local}, os.path.join(rc.ROOT, name)):
             ssh(host, f'touch {rem}/_output/proposals/{name}/{ps.MONTAGE_MARK}')
-        # videos marked sped up or with ghosts in review here go back to the worker: two reject the channel there;
-        # a mark taken off here comes off there too (user, 2026-12-18: one marked by mistake)
+        # videos marked sped up or with ghosts in review here go back to the worker when they reject the channel
+        # (ps.marks_reject: not two among many approved, user 2026-12-21), and it stops it there; a mark taken off
+        # here, or no longer rejecting, comes off there too (user, 2026-12-18: one marked by mistake)
         for key in ps.REVIEW_MARKS:
-            marked = sorted(q['video'] for q in local if q.get(key))
+            marked = sorted(ps.marks_reject(local, key))
             if set(marked) != {q['video'] for q in plan if q.get(key)}:
                 ssh(host, f"cd {rem} && .venv/bin/python -c \"import json, propose_segments as ps\n"
                           f"path = '_output/proposals/{name}/plan.json'\n"
