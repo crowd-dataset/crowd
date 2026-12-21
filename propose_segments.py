@@ -15184,7 +15184,9 @@ header > div { min-width: 0; }
 #approve-all { padding: 10px 18px; font-size: 15px; border: 0; border-radius: 4px;
                background: #2e7d32; color: #fff; cursor: pointer; }  /* like the two beside it (user, 2026-12-20) */
 #apply:disabled, #approve-all:disabled { background: #9bb; cursor: not-allowed; }
-#apply.ready { box-shadow: 0 0 0 4px #ffb300; transition: box-shadow .3s; }
+#apply.ready, #to-top.ready { box-shadow: 0 0 0 4px #ffb300; transition: box-shadow .3s; }
+#to-top { display: block; margin: 16px auto 4px; padding: 10px 18px; font-size: 15px; border: 0; border-radius: 4px;
+          background: #007bff; color: #fff; cursor: pointer; }  /* below the last video (user, 2026-12-22) */
 #log { font-size: 13px; white-space: pre-wrap; max-width: 520px; }
 main { padding: 10px 20px 40px; max-width: 1400px; }
 .video { background: #fff; border: 1px solid #ddd; border-radius: 6px; padding: 12px 16px; margin: 12px 0; }
@@ -15301,7 +15303,8 @@ background:#fff;color:#222;font-size:13px;cursor:pointer}
   .clock { font-size: 16px; }
   .channel a.tohub { padding: 7px 14px; font-size: 15px; margin-bottom: 4px; }
   .chplaces { font-size: 13px; line-height: 1.6; }
-  #apply, #approve-all, #reject-channel { display: block; width: 100%; margin: 6px 0; padding: 12px; font-size: 16px; }
+  #apply, #approve-all, #reject-channel, #to-top {
+    display: block; width: 100%; margin: 6px 0; padding: 12px; font-size: 16px; }
   #log { max-width: 100%; }
   main { padding: 4px 6px 60px; }
   .video { padding: 10px; margin: 8px 0; gap: 8px; grid-template-columns: minmax(0, 1fr); }
@@ -15598,6 +15601,8 @@ write all approved segments to the mapping">Approve all and apply</button>
   </div>
 </div>
 {% endfor %}
+{% if open_videos %}<button id="to-top" type="button" onclick="toApply()"
+  title="up to the Apply button at the top">↑ Up to Apply</button>{% endif %}
 {% if not open_videos %}<p>Nothing left to decide in this plan.</p>
 {% elif more %}<p class="more">{{ more }} more videos to decide:
   they appear here as you finish these (reload the page).</p>{% endif %}
@@ -16000,8 +16005,8 @@ function nextOpen(row, otherVideo = false) {
 new ResizeObserver(() => document.documentElement.style.setProperty(
   '--head', document.querySelector('header').offsetHeight + 'px')).observe(document.querySelector('header'));
 function toApply() {
-  // nothing left to decide on the page: up to the Apply button, outlined a moment (user, 2026-12-21: on a phone the
-  // header with the button scrolls away, and the last decision left the page at the bottom)
+  // the "Up to Apply" button below the last video: up to the Apply button, outlined a moment (on a phone the header
+  // with it scrolls away). Not on its own after the last decision any more (user, 2026-12-22; was 2026-12-21)
   window.scrollTo({ top: 0, behavior: 'smooth' });
   const apply = document.getElementById('apply');
   apply.classList.add('ready');
@@ -16009,7 +16014,11 @@ function toApply() {
 }
 function goToNextOpen(row) {
   const next = nextOpen(row);
-  if (!next) { toApply(); return; }
+  if (!next) {  // nothing left to decide: the page stays put, the button below the last video is outlined a moment
+    const up = document.getElementById('to-top');
+    if (up) { up.classList.add('ready'); setTimeout(() => up.classList.remove('ready'), 3000); }
+    return;
+  }
   clickedRow = next; clickedDuring = null;  // the keys go on with it
   const target = next.closest('.video') === row.closest('.video') ? next : next.closest('.video');
   target.scrollIntoView({ behavior: 'smooth', block: 'start' });
@@ -16637,10 +16646,9 @@ if (resume) {
   sessionStorage.removeItem('resume');
   history.scrollRestoration = 'manual';  // otherwise the browser's own scroll restore wins after loading
   const row = resume.video && document.querySelector(`tr.seg[data-video="${resume.video}"]`);
-  // reloaded with every segment shown decided (Reject video, a mark): at the Apply button, as after a decision
-  const done = !document.querySelector('tr.seg:not(.applied):not(.approve):not(.reject)');
-  const scroll = () => done ? toApply() : row ? row.closest('.video').scrollIntoView({ block: 'start' })
-                                        : window.scrollTo(0, resume.y || 0);
+  // back where it was, also with every segment decided (no jump up to Apply since 2026-12-22: the button below)
+  const scroll = () => row ? row.closest('.video').scrollIntoView({ block: 'start' })
+                           : window.scrollTo(0, resume.y || 0);
   scroll();
   window.addEventListener('load', () => setTimeout(scroll, 50));
   if (resume.video) play(resume.video, resume.t);
