@@ -255,7 +255,7 @@ def stop_finished_pages():
     the other way round a page applying waits for the mapping while this waits for its plan (2026-10-23)."""
     for name, (proc, _) in list(servers.items()):
         plan = os.path.join(rc.ROOT, name, 'plan.json')
-        if proc.poll() is None and (rc.review_counts(name)[0] or time.time() - os.path.getmtime(plan) < 3600):
+        if proc.poll() is None and (review_counts(name)[0] or time.time() - os.path.getmtime(plan) < 3600):
             continue
         with not_applying(name) as idle:
             if not idle:
@@ -276,7 +276,7 @@ def drop_local_videos():
             continue
         approved, no_place = approved_unapplied(name)
         # ... nor copies of its next batch coming in (sync_workers.sync: before its plan)
-        if (rc.review_counts(name)[0] or approved > no_place or time.time() - os.path.getmtime(plan) < 3600
+        if (review_counts(name)[0] or approved > no_place or time.time() - os.path.getmtime(plan) < 3600
                 or time.time() - os.path.getmtime(folder) < 3600):
             drop_decided_copies(name, folder, plan)
             continue
@@ -314,16 +314,63 @@ def drop_decided_copies(name, folder, plan):
         print(f'{name}: deleted {freed / 1e9:.1f} GB of copies of videos decided', flush=True)
 
 
+# each plan's counts, kept until its plan.json changes (its size or time): the hub read all ~1,100 plans (144 MB)
+# three times a look, 10-16 s with mini busy (user, 2026-12-21: "hub seems to be very slow")
+_counts = {}
+
+
+def plan_counts(name):
+    """(videos with something left to decide, videos proposed, approved segments not in the mapping yet, how many of
+    those have no locality: Apply skips them) of a batch's plan, as rc.review_counts and approved_unapplied."""
+    path = os.path.join(rc.ROOT, name, 'plan.json')
+    try:
+        st = os.stat(path)
+    except OSError:
+        return 0, 0, 0, 0
+    key = (st.st_mtime_ns, st.st_size)
+    if path in _counts and _counts[path][0] == key:
+        return _counts[path][1]
+    try:
+        with open(path) as f:
+            plan = [p for p in json.load(f) if 'entries' in p]
+    except (OSError, ValueError):  # being written: read again next time
+        return 0, 0, 0, 0
+    waiting = sum(any(not s.get('decision') and not s.get('applied') for e in p['entries'] for s in e['segments'])
+                  for p in plan)
+    segs = [(e, s) for p in plan for e in p['entries'] for s in e['segments']
+            if s.get('decision') == 'approve' and not s.get('applied')]
+    _counts[path] = key, (waiting, len(plan), len(segs), sum(not e.get('locality') for e, _ in segs))
+    return _counts[path][1]
+
+
+def from_plan(name, what, fn):
+    """fn(plan) of a batch, kept as plan_counts until its plan.json changes; what names the question (with its
+    inputs); None when the plan is missing or unreadable."""
+    path = os.path.join(rc.ROOT, name, 'plan.json')
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    key = (path, what)
+    if key in _counts and _counts[key][0] == (st.st_mtime_ns, st.st_size):
+        return _counts[key][1]
+    try:
+        with open(path) as f:
+            plan = json.load(f)
+    except (OSError, ValueError):
+        return None
+    _counts[key] = (st.st_mtime_ns, st.st_size), fn(plan)
+    return _counts[key][1]
+
+
+def review_counts(name):
+    return plan_counts(name)[:2]
+
+
 def approved_unapplied(name):
     """(approved segments of the batch not in the mapping yet, how many of them have no locality: Apply skips
     those)."""
-    path = os.path.join(rc.ROOT, name, 'plan.json')
-    if not os.path.exists(path):
-        return 0, 0
-    with open(path) as f:
-        segs = [(e, s) for p in json.load(f) for e in p.get('entries', []) for s in e['segments']
-                if s.get('decision') == 'approve' and not s.get('applied')]
-    return len(segs), sum(not e.get('locality') for e, _ in segs)
+    return plan_counts(name)[2:]
 
 
 @app.route('/')
@@ -343,7 +390,7 @@ def index():
         if c['name'] in seen:  # a sheet row and its 'refresh:' entry share the folder (CharruaNYC twice, 2026-10-12)
             continue
         seen.add(c['name'])
-        waiting, proposed = rc.review_counts(c['name'])
+        waiting, proposed = review_counts(c['name'])
         if waiting:
             # a channel no worker is on now waits its turn behind the one its worker is on (user, 2026-12-07: "why so
             # many videos are showing as still being processed": 3 of 11 such batches had no worker on them)
@@ -361,7 +408,7 @@ def index():
             done.append(c['name'])
     known = {c['name'] for c in rc.load_state().values()}
     for name in sorted(set(os.listdir(rc.ROOT)) - known):  # batches made before run_channels.py
-        waiting, proposed = rc.review_counts(name)
+        waiting, proposed = review_counts(name)
         if waiting:
             batches.append(dict(name=name, row=None, state='earlier batch', waiting=waiting, proposed=proposed))
     try:  # the workers' last check (sync_workers.check_workers, every 15 min on the reviewing machine)
@@ -396,7 +443,7 @@ def index():
     # still to decide is in the list above
     unapplied = []
     for name in sorted(os.listdir(rc.ROOT)):
-        if os.path.isdir(os.path.join(rc.ROOT, name)) and rc.review_counts(name)[0]:
+        if os.path.isdir(os.path.join(rc.ROOT, name)) and review_counts(name)[0]:
             continue
         count, no_place = approved_unapplied(name)
         if count:
@@ -436,14 +483,10 @@ def recheck_open():
         return {}
     out = {}
     for name, x in marked.items():
-        try:
-            with open(os.path.join(rc.ROOT, name, 'plan.json')) as f:
-                plan = json.load(f)
-        except (OSError, ValueError):
-            continue
-        vids = set(x.get('videos') or [])
-        n = sum(1 for p in plan if p['video'] in vids and p.get('entries')
-                and not any(g.get('decision') or g.get('applied') for e in p['entries'] for g in e['segments']))
+        vids = frozenset(x.get('videos') or [])
+        n = from_plan(name, ('recheck', vids), lambda plan: sum(
+            1 for p in plan if p['video'] in vids and p.get('entries')
+            and not any(g.get('decision') or g.get('applied') for e in p['entries'] for g in e['segments'])))
         if n:
             out[name] = (n, x.get('why') or '')
     return out
@@ -459,11 +502,7 @@ REANALYSING = os.path.join(rc.ROOT, 'reanalysing.json')
 def locating(name):
     """How many videos of a batch still running its review page holds back until the run has looked up their
     localities at its end (propose_segments.unlocated)."""
-    try:
-        with open(os.path.join(rc.ROOT, name, 'plan.json')) as f:
-            return len(ps.unlocated(json.load(f)))
-    except (OSError, ValueError):
-        return 0
+    return from_plan(name, 'locating', lambda plan: len(ps.unlocated(plan))) or 0
 
 
 def reanalysing_open():
@@ -475,14 +514,10 @@ def reanalysing_open():
         return {}
     out = {}
     for name, x in marked.items():
-        try:
-            with open(os.path.join(rc.ROOT, name, 'plan.json')) as f:
-                plan = json.load(f)
-        except (OSError, ValueError):
-            continue
-        vids = set(x.get('videos') or [])
-        n = sum(1 for p in plan if p['video'] in vids and not any(
-            g.get('decision') or g.get('applied') for e in p.get('entries', []) for g in e['segments']))
+        vids = frozenset(x.get('videos') or [])
+        n = from_plan(name, ('reanalysing', vids), lambda plan: sum(
+            1 for p in plan if p['video'] in vids and not any(
+                g.get('decision') or g.get('applied') for e in p.get('entries', []) for g in e['segments'])))
         if n:
             why = f" ({x['why']})" if x.get('why') else ''
             where = f" on {x['where']}" if x.get('where') else ''
