@@ -1119,6 +1119,7 @@ BOB_EVERY_S = 45  # step_bob_track: one 15-s reading this often through the vide
 # 399 cars (1 of 249 picked at random, 2 of the 150 that shake most sideways) and none of 60 buses and trucks; up
 # and down shaking alone tells little (bicycles 0.35 median, cars 0.32)
 BIKE_ROLL = 0.6
+BIKE_CHANNEL = 2
 # a path no car takes, named in a title that says no drive: with the roll of a bicycle the ride is one ("Dipolog City
 # Boulevard Boardwalk in 4K", EnDO-PK_rew, from a car channel; user, 2026-11-23). Of 33 reviewed videos rolling
 # 0.6-0.8 degrees 14 approved ones stayed cars, so the roll alone does not say; of the reviewed titles naming such a
@@ -7003,6 +7004,11 @@ def tag_country(meta):
 _country_rx = functools.lru_cache(maxsize=None)(re.compile)
 
 
+CANTON = re.compile(r"\b(?i:cantons?|kantons?)\s+(?:(?i:of)\s+)?([A-Z][\w.'’-]+(?:\s+[A-Z][\w.'’-]+)?)"
+                    r"|\b([A-Z][\w.'’-]+)\s+(?i:canton|kanton)\b")
+CANTON_NAMES = {'lucerne', 'geneva', 'bern', 'grisons', 'stgallen', 'st gallen', 'basel'}  # in English
+
+
 def title_countries(title):
     """The countries of the mapping a title names, not inside a US state's name: "New Jersey" is not Jersey,
     "Atlanta, Georgia" not the country."""
@@ -7039,6 +7045,12 @@ def title_countries(title):
     # ... else a region of a country of the mapping after a comma names it (see title_region)
     if not found and not pr and (c := title_region(title)):
         found = [c]
+    # ... or a Swiss canton called one: "Ecce Homo | Winter Drive | Cantons of Schwyz and Zug" is Sattel, not a rock
+    # in Czechia's Adršpach (tqIWOYxcwa8; user, 2026-12-22: "title suggests that it is in CH")
+    if not found and not pr and 'Switzerland' in COUNTRIES and any(
+            _name_key(m.group(1) or m.group(2)) in provinces('Switzerland') | CANTON_NAMES
+            for m in CANTON.finditer(title)):
+        found = ['Switzerland']
     return list(dict.fromkeys(found + pr))  # (once each: "Kinshasa - DR Congo" 🇨🇩 names it twice)
 
 
@@ -8700,6 +8712,38 @@ def far_district(title, loc, df):
 
 TOWN_BEFORE_KM = (3, 50)  # see town_before
 TOWN_BEFORE_MAX_POP = 50000  # see town_before
+
+
+# a town this far from New York City, written before "New York" or "NY", is the drive's town and New York its state:
+# "Tarrytown New York", "White Plains NY New York" (3wdRZtfU3iw, 41qFkl_Jjcs of bravetraveler21; user, 2026-12-22:
+# "town in title", "NY is state in this case"); the city's own suburbs stay with it (Bronxville, 25 km)
+NY_TOWN_KM = (30, 600)
+NY_TOWN = re.compile(r"(?<![\w'])((?:[A-Z][\w'’.-]+\s+){0,2}[A-Z][\w'’-]{2,})[\s,]+(?:NY|N\.Y\.|New York)"
+                     r"(?![\w'])(?!\s+City)")
+
+
+def new_york_town(title, loc, df):
+    """[town, 'NY', 'United States'] when a title of the city New York writes a town of the state before its name
+    (NY_TOWN, NY_TOWN_KM), else None. Not a route's title, nor the county after "in" ("Driving by Oceanside in
+    Nassau, New York" is no Nassau near Albany: CharruaNYC, all approved as the city)."""
+    if any(r.search(title or '') for r in FROM_TO) or not loc or list(loc) != ['New York', 'NY', 'United States'] \
+            or (row := add_video.get_existing_locality_row(df, *loc)[1]) is None:
+        return None
+    at = (float(row['lat']), float(row['lon']))
+    # ("Tarrytown New York NY" names the state once; "New York, NY" is the city)
+    title = re.sub(r'\bNew York[\s,]+(?:NY|N\.Y\.|New York)(?![\w\'])', 'New York', title or '')
+    for m in NY_TOWN.finditer(title):
+        if re.search(r'\bin\s+$', title[:m.start(1)], re.IGNORECASE):
+            continue
+        words = m.group(1).split()
+        for phrase in [' '.join(words[i:]) for i in range(len(words))]:
+            if phrase.lower() in NOT_PLACE or ordinary(phrase) or re.search(r'\b(?:York|NYC?)\b', phrase):
+                continue
+            h = _osm_place(f'{phrase}, New York', ('US',))
+            if h and h[-1] in ('city', 'town', 'village') and _name_key(h[0]) == _name_key(phrase) \
+                    and h[3] == 'US-NY' and NY_TOWN_KM[0] <= _km(*at, h[4], h[5]) <= NY_TOWN_KM[1]:
+                return [h[0], 'NY', 'United States']
+    return None
 
 
 def town_before(title, loc, df):
@@ -12527,20 +12571,75 @@ def town_sign_events(read, places):
 LABEL_S, LABEL_FILL, LABEL_JOIN_S, LABEL_MARK_SHARE, LABEL_WORD_KM = 30, 0.6, 60, 0.3, 15
 
 
+# the words of a label around its town: "Village of Sins", "We are now in", "next village Dietwil", "of Bremgarten"
+# (78T7F2c_tyo), "Heiligenberg, 726m", "Salem (name comes from the Bible)", "Mimmenhausen (part of Salem)"
+# (DocgWp0RUz8; user, 2026-12-22: "labels on top of video were not used to get the correct city")
+LABEL_LEAD = re.compile(r'^(?:(?:we|are|is|this|now|in|at|of|the|a|next|to|welcome|entering|passing|through|arriving|'
+                        r'beautiful|small|little|old|village|town|city)\s+)+(?=[A-ZÀ-Þ])', re.IGNORECASE)
+LABEL_TAIL = re.compile(r'\s*\([^)]*\)?\s*$|\s*,?\s*\d+\s*m(?:\.?\s*a\.?s\.?l\.?)?\s*$')
+LABEL_NEAR_KM, LABEL_LOOKUPS = 40, 12
+
+
+def label_name(text):
+    """The town's name a label's text can be, without the words around it (LABEL_LEAD, LABEL_TAIL)."""
+    text = LABEL_TAIL.sub('', text.strip(' .,:;!_-'))
+    lead = LABEL_LEAD.match(text)
+    return (text[lead.end():] if lead else text).strip(' .,:;!_-')
+
+
+def label_area(read, country):
+    """Where a video's own labels lie, by the labels alone: ([(lat, lon)] to read settlements around, [places] as
+    settlements gives them of the labels found). The names shown LABEL_S or longer are looked up in the country, the
+    most of them that lie within LABEL_NEAR_KM of another taken, the others looked up again near those (Salem is a
+    municipality of no settlement of that name, "Bremgarten" OpenStreetMap's "Bremgarten AG"); [], [] for fewer than
+    two. The
+    title's place can be a namesake far off ("Near Bodensee" was the village Bodensee in Lower Saxony, 500 km from
+    the lake: DocgWp0RUz8) or none ("Drive in Aargau", of a channel from Budapest: 78T7F2c_tyo)."""
+    at = {}
+    for t, texts in read.items():
+        for name in {label_name(x) for x in texts}:
+            at.setdefault(name, []).append(float(t))
+    names = [n for n, ts in at.items() if LABEL_FILL * LABEL_S / 0.5 <= len(ts) < LABEL_MARK_SHARE * len(read)
+             and re.fullmatch(r"[A-ZÀ-Þ][\w'’.-]{2,}(?: [\w'’.-]+){0,2}", n) and not ordinary(n)]
+    code = _iso2(country)
+    names = sorted(names, key=lambda n: -len(at[n]))[:LABEL_LOOKUPS]
+    pts, found = {}, {}
+    for n in names if code else ():
+        # (the town itself: "Weildorf" of Salem came as Haigerloch's)
+        if (h := _osm_place(n, (code,))) and h[4] is not None and _sign_key(n) in _sign_key(h[0]):
+            pts[n], found[n] = h[4:6], h
+    groups = []
+    for n, here in pts.items():
+        near = [g for g in groups if any(_km(*here, *pts[o]) <= LABEL_NEAR_KM for o in g)]
+        groups = [g for g in groups if g not in near] + [[n, *(o for g in near for o in g)]]
+    best = max(groups, key=len, default=[])
+    if len(best) < 2:
+        return [], []
+    around, places = [], []
+    for n in best:
+        if all(_km(*pts[n], *q) > 15 for q in around):  # (settlements reads 30 km around each)
+            around.append(pts[n])
+    for n in names:
+        h = found.get(n) if n in best else _osm_place(n, (code,), pts[best[0]], LABEL_NEAR_KM)
+        if h and h[4] is not None and _sign_key(h[0]) == _sign_key(n) \
+                and min(_km(*h[4:6], *pts[o]) for o in best) <= LABEL_NEAR_KM:
+            places.append([h[0], h[7] if h[7] in ('city', 'village', 'hamlet') else 'town', h[4], h[5]])
+    return around, places
+
+
 def label_events(read, places):
     """[(start s, end s, place name, place)] of the town labels among a video's read texts (read_signs:
-    {second: [texts]}, a frame each half second): a place of places named exactly, read LABEL_FILL of the frames of
-    a run of LABEL_S or more, none half the time with another's; runs of one name within LABEL_JOIN_S one label.
-    A name read in LABEL_MARK_SHARE of all
-    frames is the channel's mark, and an English word ("Rain") counts only within LABEL_WORD_KM of the labels before
-    and after it (Rain, LU between Sempach and Eschenbach; no weather caption). Of places of one name, the one
-    nearest the other labels' towns."""
+    {second: [texts]}, a frame each half second): a place of places named exactly (label_name), read LABEL_FILL of
+    the frames of a run of LABEL_S or more, none half the time with another's; runs of one name within LABEL_JOIN_S
+    one label. A name read in LABEL_MARK_SHARE of all frames is the channel's mark, and an English word ("Rain")
+    counts only within LABEL_WORD_KM of the labels before and after it (Rain, LU between Sempach and Eschenbach; no
+    weather caption). Of places of one name, the one nearest the other labels' towns."""
     times = sorted(read, key=float)
     if not times:
         return []
     at = {}
     for t in times:
-        for name in {n for x in read[t] if (n := _sign_place(x.strip(' .,:;!_-'), places))}:
+        for name in {n for x in read[t] if (n := _sign_place(label_name(x), places))}:
             at.setdefault(name, []).append(float(t))
     runs = []
     for name, ts in at.items():
@@ -12664,12 +12763,18 @@ def _reachable_signs(ev, segs, first, at, kind, pos, df, titled=(), title=''):
     return [x for x in ev if run(x[0]) is None or id(x) in keep]
 
 
-def town_sign_split(p, sig_path, df, home=None):
+def labels_towns(plan):
+    """Whether a batch's channel labels its towns on screen: a video of it was split by them (town_sign_split)."""
+    return any('from the on-screen labels' in (q.get('note') or '') for q in plan.values())
+
+
+def town_sign_split(p, sig_path, df, home=None, labelled=False):
     """A one-locality proposal in TOWN_SIGN_COUNTRIES split by its town signs (town_sign_events): each town entered
     takes the segment its sign is in (or one starting within 30 s after it, and the segments following on without a
     gap), until its exit sign or the next town's sign, a village at most 300 s, a town 900 (SIGN_TOWN_S); the rest
     stays under the proposal's locality. A hamlet's sign counts only for a hamlet of the mapping (Staig, not every
-    Oberweiler passed). Returns whether it split."""
+    Oberweiler passed). labelled: the channel labels its towns (labels_towns), so its labels count in any country (not
+    every channel's: wahyusidori's quarters of Bandar Lampung took the place of the city). Returns whether it split."""
     ents = p.get('entries') or []
     if len(ents) != 1 or p.get('route') or ents[0].get('gps') or ents[0].get('chapters') or not sig_path \
             or not os.path.exists(sig_path) or 'signs' not in np.load(sig_path).files:
@@ -12678,8 +12783,10 @@ def town_sign_split(p, sig_path, df, home=None):
     if not segs or any(g.get('decision') or g.get('applied') for g in segs):
         return False
     first = ents[0].get('locality')
-    country = first[2] if first else town_sign_country(p.get('title'), home[2] if home else None)
-    if country not in TOWN_SIGN_COUNTRIES:
+    country = first[2] if first else town_sign_country(p.get('title'), home[2] if home else None) or next(
+        iter(title_countries(p.get('title') or '')), None)
+    signed = country in TOWN_SIGN_COUNTRIES  # elsewhere the video's own labels alone
+    if not country or not (signed or labelled):
         return False
     # around the proposal's locality and the channel's home both: a first guess from a direction sign is off
     # (ZLskCAezdYs: Sigmaringen, 35 km from the Altshausen it drives into)
@@ -12691,8 +12798,19 @@ def town_sign_split(p, sig_path, df, home=None):
     titled = [(phrase, h[4:6], h[0]) for phrase in place_phrases(p.get('title') or '')[:3]
               if code and (h := _osm_place(phrase, (code,))) and h[4] is not None]
     anchors += [x for _, x, _ in titled]
-    places = list({x[0] + str(x[2]): x for a in dict.fromkeys(anchors) for x in settlements(*a)}.values())
-    if not places:
+    places = list({x[0] + str(x[2]): x for a in dict.fromkeys(anchors if signed else ())
+                   for x in settlements(*a)}.values())
+    read = json.loads(str(np.load(sig_path)['signs']))
+    labels = label_events(read, places)
+    # ... and around the labels' own towns, when that finds more of them
+    area, own = label_area(read, country)
+    if area:
+        near = list({x[0] + str(x[2]): x for a in area for x in settlements(*a)}.values())
+        near += [x for x in own if not any(_sign_key(y[0]) == _sign_key(x[0]) for y in near)]
+        more = label_events(read, near)
+        if len({x[2] for x in more}) > len({x[2] for x in labels}):
+            labels, places = more, near
+    if not places or not (signed or labels):
         return False
     rows = df[df['country'] == country]
     countries = {_iso2(c): c for c in df['country'].dropna().unique()}
@@ -12726,10 +12844,21 @@ def town_sign_split(p, sig_path, df, home=None):
                 state = _mapping_region(region_code, near, pos[name])
         # OpenStreetMap's "Malans GR" is the mapping's Malans of GR
         return [re.sub(rf'\s+{re.escape(state)}$', '', name) if state else name, state, there]
-    read = json.loads(str(np.load(sig_path)['signs']))
-    if labels := label_events(read, places):  # the video's own labels of its towns (LABEL_S): they decide
+    if labels:  # the video's own labels of its towns (LABEL_S): they decide
         for *_, name, x in labels:
             kind[name], pos[name] = x[1], (x[2], x[3])
+        # a locality guessed far from all of them, or one the mapping has not, is a namesake: what comes before the
+        # first label is the first label's when that starts within a minute, else in no town known
+        here = at[3:5] if at and at[3] is not None else next((q for ph, q, _ in titled if first
+                                                              and _name_key(ph) == _name_key(first[0])), None)
+        if first and ents[0].get('guessed') and here and all(
+                _km(*here, x[2], x[3]) > LABEL_NEAR_KM + 10 for *_, x in labels):
+            guess = rf"(?:; )?locality {re.escape(first[0])} from where '[^;]*' is"
+            p['note'] = re.sub(guess, '', p.get('note') or '')
+            first = None
+            ents = [{**ents[0], 'locality': None, 'guessed': False}]
+        if not first and 0 < labels[0][0] - segs[0]['start'] <= LABEL_JOIN_S:
+            labels[0] = (segs[0]['start'], *labels[0][1:])
         last = max(g['end'] for g in segs)
         stretches = [(int(a), int(labels[i + 1][0] if i + 1 < len(labels) else last), locality(name))
                      for i, (a, _, name, _) in enumerate(labels)]
@@ -14088,7 +14217,9 @@ def process_channel(url, country, out_dir, pause_s=15, limit=None, download=True
                     print(f'  long video: {int(meta["duration"]) // 60} min')
                 drive = drive_title(meta['title'], meta.get('description'), meta.get('channel_id'))
                 signs = not light and (any(r.search(english_states(drive)) for r in FROM_TO)
-                                       or bool(town_sign_country(meta['title'], country)))  # town_sign_split
+                                       or bool(town_sign_country(meta['title'], country))  # town_sign_split
+                                       # (a channel that labels its towns: its Italian drives too, helveticwalkers)
+                                       or labels_towns(plan))
                 analyse_video(vid, out_dir, meta, signs=signs, keep=True, triage=None if light else (meta, plan),
                               light=light)
                 time.sleep(pause_s)  # spacing requests keeps YouTube's bot check away for longer
@@ -14262,6 +14393,14 @@ def process_channel(url, country, out_dir, pause_s=15, limit=None, download=True
                 vt = 3 if MOTOR_SCOOTER.search(country or '') else 4
                 vehicle_note = (f'{VEHICLE_TYPES[vt]}: a ride in the title and the camera rolls side to side '
                                 f'({roll:.1f} degrees): check the vehicle')
+            # ... or in a channel with BIKE_CHANNEL or more bicycle videos approved in review, though most are cars
+            # (41qFkl_Jjcs, 3wdRZtfU3iw of bravetraveler21; user, 2026-12-22: "bicycle. camera is noticeably
+            # shaking"): of 9 approved videos so 6 bicycles, 2 cars and a two-wheeler
+            elif sum(q.get('vehicle_type') == 4 and any(g.get('decision') == 'approve' for e in q.get('entries', [])
+                                                        for g in e['segments'])
+                     for v, q in plan.items() if v != vid) >= BIKE_CHANNEL:
+                vt, vehicle_note = 4, (f'{VEHICLE_TYPES[4]}: the camera rolls side to side ({roll:.1f} degrees), as '
+                                       "in the channel's bicycle videos: check the vehicle")
             else:
                 vehicle_note += (f'; the camera rolls side to side as on a bicycle ({roll:.1f} degrees): check the '
                                  'vehicle')
@@ -14295,7 +14434,8 @@ def process_channel(url, country, out_dir, pause_s=15, limit=None, download=True
                 guess = (_title_locality(meta['title'], df[pop >= BIG_CITY_ANYWHERE])
                          or _title_locality(meta['title'], df[pop >= BIG_CITY_NAMED], exact_case=True))
         locality = title_city(meta['title'], guess, df)
-        locality = far_district(meta['title'], locality, df) or town_before(meta['title'], locality, df) or locality
+        locality = (far_district(meta['title'], locality, df) or new_york_town(meta['title'], locality, df)
+                    or town_before(meta['title'], locality, df) or locality)
         touched.append(vid)
         dt = drive_title(meta['title'], meta.get('description'), meta.get('channel_id'))
         if not any(r.search(english_states(dt)) for r in FROM_TO) and analysed and (shown := screen_drive(sig_path)):
@@ -14357,7 +14497,7 @@ def process_channel(url, country, out_dir, pause_s=15, limit=None, download=True
         if analysed and (lead := max(channel_lead_in(meta.get('channel_id'), df) or 0, batch_lead_in(plan))):
             trim_lead_in(plan[vid], lead)
         try:
-            town_sign_split(plan[vid], sig_path, df, early[0] if early else None)
+            town_sign_split(plan[vid], sig_path, df, early[0] if early else None, labels_towns(plan))
         except Exception as e:  # a lookup gone wrong must not stop the batch
             print(f'  town signs not used ({type(e).__name__})', flush=True)
         town_sign_hint(plan[vid], sig_path, out_dir, df)
