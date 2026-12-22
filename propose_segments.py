@@ -8807,7 +8807,10 @@ VN_UNIT = re.compile(r'(?<=\w) (?:Commune|Ward|Township)$')
 # Municipality (RS), Municipa Unit of Falanthos, District of Belconnen, ...) none was approved
 ADMIN_UNIT = re.compile(r'(?i)^(?:the )?(?:(?:district |regional |urban )?municipal(?:ity|e)?|municipa|community'
                         r'|district|regional unit|commune)\b.*\bof\b|\bmunicipa(?:l)? unit\b'
-                        r'|\b(?:urban )?municipality\b|\bcommunity$')
+                        r'|\b(?:urban )?municipality\b|\bcommunity$'
+                        # ... and Canada's electoral areas, its countryside between towns: "Area G (Saltair / Gulf
+                        # Islands)", "Area B (Lazo North)" (freejazzvan: of 2 reviewed offers so named, both rejected)
+                        r'|^area [a-z] \(')
 
 
 def _osm_town(a):
@@ -10237,6 +10240,26 @@ def _without_longer(text, name, states):
     return text
 
 
+# the kind after an end's name, PLACE_KIND_TAIL's or a district's, its state after it maybe
+END_KIND = re.compile(PLACE_KIND_TAIL.pattern[:-1].replace('(?i:village', '(?i:village|district') + r'(?=,|$)')
+CA_PROVINCES = {sub.code[3:]: sub.name for sub in _subdivisions('CA')}
+CA_END = re.compile(r"^(?P<name>\S.*?),?\s+(?:(?P<code>" + '|'.join(sorted(CA_PROVINCES)) + r")(?:,?\s+(?i:canada))?"
+                    r"|(?i:canada))$")
+
+
+def canadian_end(name, title, home=None):
+    """(name, province) of a drive's end written with its province's code, "Canada" or both after it: "VERNON BC
+    CANADA to KELOWNA (Ogopogo City) Driving in ..." and "SALMON ARM to VERNON BC CANADA (passing by ...)" were not
+    split, as OpenStreetMap finds no "VERNON BC CANADA" (qFnC4-NZ8Qk, YhCWBk2jDSY, freejazzvan; user, 2026-12-22:
+    "drive between 2 towns in title"); (name, None) otherwise. A code alone counts only in a title naming Canada or
+    one of its provinces, or from a channel at home there: "ON" and "PE" are words too."""
+    m = CA_END.match(name or '')
+    if not m or m['code'] and not re.search(r'(?i)\b(?:canada|' + '|'.join(CA_PROVINCES.values()) + r')\b', title) \
+            and not (home and home[2] == 'Canada'):
+        return name, None
+    return m['name'], CA_PROVINCES.get(m['code'])
+
+
 def drive_ends(title, df, home=None, new_ok=False):
     """(OpenStreetMap hit, locality) of where a drive "from A to B" starts and of where it ends (either may be
     None when not found), or None when the title names no such drive. new_ok: an end OpenStreetMap names in another
@@ -10245,6 +10268,7 @@ def drive_ends(title, df, home=None, new_ok=False):
     m = next((m for r in FROM_TO if (m := r.search(title or ''))), None)
     if not m:
         return None
+    channel_at = home
     if home and any(c != home[2] for c in title_countries(title) + [c for c in [pair_country(title)] if c]):
         home = None  # the title names another country ("Ponce a Juana Diaz,Puerto Rico"): it is there, however far
     # ... or a big city abroad that title_reach looks in ("From Greenford to Harrow - Greater London" from Barcelona)
@@ -10268,12 +10292,20 @@ def drive_ends(title, df, home=None, new_ok=False):
     first, last = (re.sub(r'[^\w.)]+$', '', x) for x in (first, last))
     # nor the picture's quality: "Hollywood to Ventura 4K" ends in Ventura (lKtZ5xqatFo)
     first, last = (re.sub(r'(?:\s+(?:[2-8]K|HDR|UHD|\d+\s?fps|\d{3,4}p))+$', '', x, flags=re.I) for x in (first, last))
+    # nor the sentence after it: "Lake Cowichan to Duncan BC Canada. Smooth Driving on Vancouver Island." ends in
+    # Duncan (1RI-F-X5sHU, freejazzvan; a dot after a longer word: "St. Louis" and "Mt. Vernon" keep theirs)
+    first, last = (re.sub(r'(?<=[^\W\d_]{4})\.\s.*$', '', x) for x in (first, last))
+    (first, first_ca), (last, last_ca) = (canadian_end(x, title, channel_at) for x in (first, last))
     # a US state's code after a town, without a comma, is its state: "Mobile AL to Panama City Beach FL" (9F47RLjPHdM);
     # not "LA", which is Los Angeles ("Downtown LA to Koreatown")
     names = {sub.code[3:]: sub.name for sub in _subdivisions('US') or []}
     own = [names[c.group(1)] if (c := re.search(r'\s+([A-Z]{2})$', x)) and c.group(1) in names and c.group(1) != 'LA'
            else None for x in (first, last)]
     first, last = (re.sub(r'\s+[A-Z]{2}$', f', {o}', x) if o else x for x, o in zip((first, last), own))
+    if first_ca or last_ca:  # ... and so is a Canadian province's
+        names |= {code: name for code, name in CA_PROVINCES.items()}
+        first, last = (f'{x}, {o}' if o else x for x, o in ((first, first_ca), (last, last_ca)))
+        own = [x or y for x, y in zip(own, (first_ca, last_ca))]
     # "from the town of Argos to the town of Nafplion" is from Argos to Nafplion (R9UefVw_3S0; user, 2026-11-02)
     first, last = (re.sub(r'^(?i:the\s+)?(?i:town|city|village)\s+of\s+(?=[A-ZÀ-Þ])', '', x)
                    for x in (first, last))
@@ -10303,8 +10335,9 @@ def drive_ends(title, df, home=None, new_ok=False):
     # "Greenwich Village", "Century City" and "Notre Dame Village" are neighbourhoods, no Middle or Century
     def own_name(phrase):  # (in the country the title names: a "Mandria Village" elsewhere is not it)
         return (hit := _osm_place(phrase, tuple(sorted(only)) or codes)) and hit[0] \
-            and _name_key(hit[0]) == _name_key(phrase)
-    first, last = (y if (y := PLACE_KIND_TAIL.sub('', x)) != x and own_name(y)
+            and _name_key(hit[0]) == _name_key(re.sub(r',.*', '', phrase))
+    # ("COMOX Town, British Columbia"; "Maple Ridge City to Mission District", dmzfLB0uMlk)
+    first, last = (y if (y := END_KIND.sub('', x)) != x and own_name(y)
                    and (x.isupper() and not own_name(x) or not _osm_place(x, tuple(sorted(only)) or codes)) else x
                    for x in (first, last))
     # "from Newburgh to Brewster, New York": both ends in the states the title names (Maine has both too); with
@@ -10612,18 +10645,31 @@ COMMA_LIST = re.compile(rf"(?i:\b(?:drive|driving|road ?trip|drive tour|driving 
 # Valkeakoski", "VAAO, Valkeakoski–Toijala", "Toijala–Ideapark–COXA, Tampere"). A hyphen is no such dash: it joins one
 # name ("Wilkes-Barre")
 _EN_STOP = rf"{_LIST_PLACE}(?:,\s+{_LIST_PLACE})?"
-EN_DASH_STOPS = re.compile(rf"^\s*({_EN_STOP}(?:[–—]{_EN_STOP})+)\s*(?:$|\s[-–—|]\s)")
+# (the country after the last is no stop: "Brussels–Ghent, Belgium – 4K", 5ehc6gX-88k; user, 2026-12-22: "drive between
+# 2 towns in title", proposed as Ghent all through)
+EN_DASH_STOPS = re.compile(rf"^\s*({_EN_STOP}(?:[–—]{_EN_STOP})+)(?:,\s+(?P<country>{_COUNTRY_NAMES}))?"
+                           r"\s*(?:$|\s[-–—|]\s)")
+
+
+def en_dash_head(title):
+    """(a title's stops joined by en dashes, the country written after them or None), (None, None) without such
+    stops (EN_DASH_STOPS). Its letters composed: qasrani's "Hämeenlinna" comes as "a" and a combining mark, which no
+    word pattern takes for a letter."""
+    if not (m := EN_DASH_STOPS.match(unicodedata.normalize('NFC', title or ''))):
+        return None, None
+    c = re.search(rf',\s+({_COUNTRY_NAMES})$', m[1])  # taken by the last stop as its town
+    return (m[1][:c.start()], c[1]) if c else (m[1], m['country'])
 
 
 def en_dash_stops(title):
     """[places] of a title's head joined by en dashes without spaces (EN_DASH_STOPS), each stop's town after its
-    comma, else None: no word, number or country among them, two or more different ones. (Its letters composed:
-    qasrani's "Hämeenlinna" comes as "a" and a combining mark, which no word pattern takes for a letter.)"""
-    if not (m := EN_DASH_STOPS.match(unicodedata.normalize('NFC', title or ''))):
+    comma, else None: no word, number or country among them, two or more different ones."""
+    stops, _ = en_dash_head(title)
+    if not stops:
         return None
     # (the drive's own words after the last: "Dalican–Upi Scenic Drive | Steep Mountain Roads", l9VhYMScd_I)
     items = [re.sub(r'(?:\s+(?i:scenic|mountain|coastal|night|morning|road|highway))*\s+(?i:drive|driving|road ?trip'
-                    r'|trip|ride)$', '', re.split(r',\s+', x)[-1].strip()) for x in re.split(r'[–—]', m[1])]
+                    r'|trip|ride)$', '', re.split(r',\s+', x)[-1].strip()) for x in re.split(r'[–—]', stops)]
     if any(re.search(r'\d', x) or ordinary(x.split()[0]) or _name_key(x) in _region_and_country_keys()
            for x in items) or len({_name_key(x) for x in items}) < 2:
         return None
@@ -11034,7 +11080,9 @@ def drive_title(title, description, channel=None):
             and not any(ordinary(x.split()[0].lower()) for x in m.groups()):
         return f'from {m[1]} to {m[2]}'
     if stops := place_list(title) or en_dash_stops(title):  # the first stop to the last (drive_via: the ones between)
-        return f'from {stops[0]} to {stops[-1]}'
+        # (in the country an en dash's pair writes after it: "Brussels–Ghent, Belgium – 4K" from a Finnish channel)
+        country = en_dash_head(title)[1]
+        return f'from {stops[0]} to {stops[-1]}' + (f', {country}' if country else '')
     if (m := SERIES_PAIR.search(title)) and not any(ordinary(x.split()[0]) for x in (m[1], m[2])):
         return f'from {m[1]} to {m[2]}'
     # "Grevenmacher  - Trier VIRTUAL DRIVE 4K" (iTzKa42lapA; user, 2026-10-19): two places, no common word in either
@@ -11256,6 +11304,7 @@ def route_localities(title, df, home=None, max_km=None, map_path=None, via_names
     # (as a name is written: "MANDRIA VILLAGE" is Mandria)
     named_ends = ([re.sub(r'\s*\([^)]*\)', '', x).strip(' !?.') for x in m_ends.groups()[:2]] if m_ends
                   else [None, None])
+    named_ends = [canadian_end(x, title, home)[0] if x else x for x in named_ends]
     named_ends = [plain_place(x) if x and x.isupper() else x for x in named_ends]
     own_ends = [None, None]  # (lat, lon) of an end that is a locality of its own at the linked route's point
     (a, start), (b, end) = ends or ((None, None), (None, None))
