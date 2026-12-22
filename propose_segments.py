@@ -7674,6 +7674,12 @@ def _state_and_country_keys():
     return frozenset(add_video.US_STATE_CODES) | frozenset(c.lower() for c in COUNTRIES)
 
 
+def channel_hashtags(descriptions):
+    """The hashtags, in lower case, a channel writes under a third or more of its videos (3 at least)."""
+    counts = Counter(t for d in descriptions for t in {x.lower() for x in re.findall(r'#\w+', d or '')})
+    return {t for t, n in counts.items() if n >= max(3, len(descriptions) / 3)}
+
+
 HASHTAG_LIST = 15  # more hashtags than this are a list for searches, not of this video
 
 
@@ -7691,15 +7697,17 @@ def description_locality(description, df, boilerplate):
     latin = sum(c.isascii() or '\u00c0' <= c <= '\u024f' for c in letters) / max(len(letters), 1)
     if found is None and latin < 0.5 and (en := english(text)):
         found = _title_locality(en, df, exact_case=True, word_needs_state=True)
-    # ... or a hashtag, in lower case as they are written: "#finland #roadtrip #tampere #mcdonalds #tays" under
-    # "TAYS–MC Donalds – 4K" (Nx9dFgTNl48, qasrani; user, 2026-12-22: "tampere as hashtag in description")
-    return found or description_hashtag(text, df)
+    return found
 
 
-def description_hashtag(text, df):
+def description_hashtag(description, df, boilerplate, common=()):
     """[locality, state, country] of the one locality of df the hashtags of a description name (hashtag_locality), in
-    the one country another of them names, if any; else None."""
-    tags = re.findall(r'#\w+', text or '')
+    the one country another of them names, if any; else None: "#finland #roadtrip #tampere #mcdonalds #tays" under
+    "TAYS–MC Donalds – 4K" (Nx9dFgTNl48, qasrani; user, 2026-12-22: "tampere as hashtag in description"). The last
+    thing asked: of 130 reviewed videos whose title names no mapping locality 77 were in the hashtag's, most others
+    in a place the title names. Not the channel's own hashtags (common, channel_hashtags)."""
+    text = '\n'.join(x for x in (description or '').splitlines() if x.strip() not in boilerplate)
+    tags = [t for t in re.findall(r'#\w+', text) if t.lower() not in common]
     if not tags or len(tags) > HASHTAG_LIST:
         return None
     keys = {re.sub(r'\W', '', _name_key(t)) for t in tags}
@@ -14274,8 +14282,9 @@ def process_channel(url, country, out_dir, pause_s=15, limit=None, download=True
         # details only for the videos this batch can reach (one unit per 50); others come with a later batch
         api_meta = fetch_metadata_api(todo[:limit * 10] if limit else todo) if use_api else {}
         saved = [os.path.join(out_dir, f) for f in os.listdir(out_dir) if f.endswith('_meta.json')]
-        boilerplate = channel_boilerplate([m.get('description') for m in api_meta.values()]
-                                          + [(read_meta(f) or {}).get('description') for f in saved])
+        written = [m.get('description') for m in api_meta.values()] \
+            + [(read_meta(f) or {}).get('description') for f in saved]
+        boilerplate, own_tags = channel_boilerplate(written), channel_hashtags(written)
     except BotCheck as e:
         print(f'YouTube asks to sign in ({e}); try again later.')
         return None
@@ -14985,6 +14994,10 @@ def process_channel(url, country, out_dir, pause_s=15, limit=None, download=True
                 e['locality'], e['guessed'] = list(streets[0]), True
                 p['note'] = (f"{p['note']}; locality {streets[0][0]} from the streets its road signs name "
                              f"({', '.join(streets[1])}: check)").lstrip('; ')
+            elif (tagged := description_hashtag(description, df[told_reach], boilerplate, own_tags)):
+                e['locality'], e['guessed'] = tagged, True
+                p['note'] = (f"{p['note']}; locality {tagged[0]} from a hashtag of the description: "
+                             'check').lstrip('; ')
             elif (abroad := [c for c in title_countries(p['title'])
                              if not (usual := usual_locality(plan) or mapped) or c != usual[2]]):
                 # a title naming another country is not the channel's usual place (X53fh12knn8: "Pakistan's
