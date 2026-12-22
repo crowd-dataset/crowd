@@ -20,7 +20,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 from pathlib import Path
 
-from flask import Flask, jsonify, redirect, render_template_string, request
+from flask import Flask, jsonify, redirect, render_template_string, request, send_file
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))  # run_channels and sync_workers: the repo's top folder
 import run_channels as rc  # noqa: E402
@@ -28,6 +28,7 @@ import sync_workers as sw  # noqa: E402
 
 import coords_review  # noqa: E402
 import short_videos  # noqa: E402
+import speed_review  # noqa: E402
 from globe import globe_data  # noqa: E402
 
 PORT, REFRESH_S, TAIL = 8771, 120, 600
@@ -435,7 +436,7 @@ def collect():
     return dict(
         at=time.time(), workers=workers, downloads=dl, inventory=inv, cookies=cookies_needed(workers, dl),
         short_open=sum(not c.get('decision') for c in short_videos.load()['cases']),
-        coords=coords_summary(),
+        coords=coords_summary(), speed=speed_review.view(speed_review.OPEN, 1)['counts'],
         batches=sorted(batches, key=lambda b: -b['waiting']),
         sheet_todo=len(todo), queue=len(queue), left=left, pace=pace,
         queue_phases=sorted(collections.Counter(q.get('phase') for q in queue).items(), key=lambda x: str(x[0])),
@@ -688,6 +689,9 @@ function goPort(p) {
   move{% if k.open %} · <b>{{ k.open }} to decide</b>{% endif %}{% if k.to_apply %} · {{ k.to_apply }} decided moves
   not written into the mapping yet{% endif %}{% if k.applied %} · {{ k.applied }} applied{% endif %}
   <span class="small muted">· checked {{ hm(k.built) }}</span></div></div>{% endif %}
+{% if s.speed and s.speed.values()|sum %}<h2>Sped-up videos</h2><div class="card">
+ <div class="row"><a href="speed"><b>{{ s.speed.open }}</b> videos to check</a> · {{ s.speed.sped }} marked sped up,
+  {{ s.speed.part }} partly, {{ s.speed.real }} real time</div></div>{% endif %}
 {% if s.batches %}<h2>Batches waiting for review</h2><div class="card"><table>
 <tr><th>channel</th><th>fetched on</th><th class="n">to review</th><th class="n">proposed</th></tr>
 {% for b in s.batches %}<tr><td>{{ b.name }}</td><td class="muted">{{ b.host }}</td>
@@ -825,6 +829,33 @@ def short_decide():
     except ValueError:
         return 'unknown decision', 400
     return (jsonify(ok=True), 200) if ok else ('unknown video', 404)
+
+
+@app.route('/speed')
+def speed_page():
+    """The speed audit's queue: videos that may be sped up, to mark one by one (dashboards/speed_review.py)."""
+    v = speed_review.view(request.args.get('show'), request.args.get('page', 1, type=int))
+    return render_template_string(speed_review.PAGE, v=v, t=speed_review.t, decisions=speed_review.DECISIONS,
+                                  theme=PAGE[PAGE.index('<script>'):PAGE.index('</script>') + 9],
+                                  hm=lambda t: time.strftime('%d %b %H:%M', time.localtime(t)))
+
+
+@app.route('/speed/clip/<name>')
+def speed_clip(name):
+    path = os.path.abspath(os.path.join(speed_review.CLIPS, name))
+    if not speed_review.valid_clip(name) or not os.path.exists(path):
+        return 'no such clip', 404
+    return send_file(path, conditional=True, max_age=86400)
+
+
+@app.route('/speed/decide', methods=['POST'])
+def speed_decide():
+    d = request.get_json(force=True)
+    try:
+        n = speed_review.decide(map(str, d.get('videos') or []), d.get('decision'), d.get('note'))
+    except (ValueError, TypeError):
+        return 'unknown decision', 400
+    return (jsonify(ok=True, saved=n), 200) if n else ('unknown video', 404)
 
 
 @app.route('/coords')
