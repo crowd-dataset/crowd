@@ -996,6 +996,23 @@ def note_added(video_id):
         os.replace(FORM_ADDED + '.tmp', FORM_ADDED)
 
 
+# every save's rows as written (each row holding the video), one json line per save: the hub restores from it a save
+# that a mapping correction overwrote before the Merge (user, 2026-12-22: three Berlin videos saved 01:48-01:59 were
+# lost when a script copied mapping.csv over mapping-pavlo.csv at 06:11, and nothing else held them)
+FORM_ROWS = os.path.join(common.root_dir, '_output', 'proposals', 'form_rows.jsonl')
+
+
+def note_rows(df, video_id):
+    if not LOCK_SAVES or not video_id:  # as note_added: under the file's lock
+        return
+    rows = [i for i, cell in df['videos'].items() if video_id in _parse_flat_list_cell(cell)]
+    if rows:
+        os.makedirs(os.path.dirname(FORM_ROWS), exist_ok=True)
+        with open(FORM_ROWS, 'a', encoding='utf-8') as f:
+            f.write(json.dumps({'at': time.time(), 'video': video_id, 'file': FILE_PATH,
+                                'csv': df.loc[rows].to_csv(index=False)}, ensure_ascii=False) + '\n')
+
+
 # a save takes the file's lock only when this form runs on its own (__main__): the review pages' Apply and the hub
 # post to it (propose_segments.apply_segments) while holding that lock already, and waited on themselves for ever
 # (albertvideomaker's Apply, 2026-11-28)
@@ -1614,6 +1631,7 @@ def _form():
 
                     save_csv(df, FILE_PATH)
                     note_added(video_id)
+                    note_rows(df, video_id)
                     message = "Video added or updated successfully."
                     if global_note_for_display:
                         message = message + " " + global_note_for_display
