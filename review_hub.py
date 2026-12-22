@@ -190,7 +190,14 @@ function goPort(p) {
 {% if added %}<h2>📥 Videos added per day <span class="s">(last {{ added.days|length }} days)</span></h2>
 {% if added.lost %}<p class="warn" style="color:#c62828;font-weight:600">⚠ {{ added.lost|length }} video{{ 's'
  if added.lost|length > 1 }} saved by the add-video form {{ 'are' if added.lost|length > 1 else 'is' }} in no mapping
- file (overwritten?): {{ added.lost[:10]|join(', ') }}</p>{% endif %}
+ file (overwritten?): {{ added.lost[:10]|join(', ') }}
+{%- if added.restorable %} <button class="g"
+ title="put them back from the form's log as last saved, then merge and push"
+ onclick="act(this, '/restore_lost', 'Put {{ added.restorable|length }} lost videos back from the form log, ' +
+  'then merge the mapping-NAME files and push?')">Restore {{ added.restorable|length }} from the form log</button>
+{%- endif %}{% if added.restorable|length < added.lost|length %} <span style="font-weight:normal">(saved before the
+ form kept a log of its saves: enter {{ 'them' if added.lost|length - added.restorable|length > 1 else 'it' }} again
+ in the form)</span>{% endif %}</p>{% endif %}
 <p class="ok">By who added them (the mapping file each first appeared in), as of {{ hm(added.built) }}; Applies
  count within 10 minutes, pushed videos from the nightly build with the dataset figures</p>
 <table class="days"><tr><th>day</th>{% for who in added.people %}<th>{{ who }}</th>{% endfor %}<th>all</th>
@@ -550,6 +557,7 @@ def load_added():
             added = json.load(f)
     except (OSError, ValueError):
         return None
+    added['restorable'] = sorted(form_saves(added.get('lost', [])))
     added['total'] = {who: sum(d['counts'].get(who, 0) for d in added['days']) for who in added['people']}
     added['most'] = max((sum(d['counts'].values()) for d in added['days']), default=0)  # the longest bar
     built = time.strftime('%Y-%m-%d', time.localtime(added['built']))
@@ -1009,6 +1017,69 @@ def merge_mapping_files():
     return ((f'From GitHub first: {"; ".join(pulled[:10])}{" …" if len(pulled) > 10 else ""}. ' if pulled else '')
             + f'Merged {what}' + (': ' + ', '.join(added[:20]) + (' …' if len(added) > 20 else '') if added else '')
             + (f'. Pushed (commit {commit[:8]}).' if commit else '. GitHub had all of it already.'))
+
+
+def form_saves(videos):
+    """{video: the csv text of its rows at its last form save} from the form's log (add_video.FORM_ROWS, kept
+    since 2026-12-22), for those of videos it has."""
+    out, videos = {}, set(videos)
+    if not videos:
+        return out
+    try:
+        with open(add_video.FORM_ROWS, encoding='utf-8') as f:
+            for line in f:
+                try:
+                    e = json.loads(line)
+                except ValueError:
+                    continue
+                if e.get('video') in videos:
+                    out[e['video']] = e['csv']
+    except OSError:
+        pass
+    return out
+
+
+def restore_lost():
+    """The videos the hub lists as lost (saved by the form, in no mapping file: a mapping correction copied
+    mapping.csv over mapping-pavlo.csv before the Merge; user, 2026-12-22) put back into mapping-pavlo.csv from the
+    form's log as last saved, then merged and pushed as by the Merge button. Returns a message."""
+    try:
+        with open(ADDED) as f:
+            lost = json.load(f).get('lost', [])
+    except (OSError, ValueError):
+        lost = []
+    name = LOCAL_MAPPINGS[0]
+    with ps.plan_lock(add_video.FILE_PATH), ps.plan_lock(name):
+        have = set()
+        for path in (add_video.FILE_PATH, name):
+            have |= {v for cell in add_video.load_csv(path)['videos'] for v in add_video._parse_flat_list_cell(cell)}
+        lost = [v for v in lost if v not in have]
+        saves = form_saves(lost)
+        if not saves:
+            were = 'were' if len(lost) > 1 else 'was'
+            return 'Nothing to restore: ' + (f'{", ".join(lost)} {were} saved before the form kept its log: enter '
+                                             'again in the form.' if lost else 'no video is lost now.')
+        df = add_video.load_csv(name)
+        mine = {v for cell in df['videos'] for v in add_video._parse_flat_list_cell(cell)}
+        restored = []
+        for video, text in saves.items():
+            df, more = add_videos(df, mine, pd.read_csv(io.StringIO(text)), 'the form log', only={video})
+            restored += more
+        add_video.save_csv(df, name)
+    msg = merge_mapping_files()
+    subprocess.run([sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)), 'dashboards',
+                                                 'added_videos.py')], capture_output=True)  # the warning goes
+    left = [v for v in lost if v not in saves]
+    return (f'Restored {len(restored)}: ' + ', '.join(restored)
+            + (f'. Not in the form log (enter again): {", ".join(left)}' if left else '') + f'. {msg}')
+
+
+@app.route('/restore_lost', methods=['POST'])
+def restore_lost_route():
+    try:
+        return jsonify(ok=True, msg=restore_lost())
+    except subprocess.CalledProcessError as e:
+        return jsonify(ok=False, msg=f'Push failed: {(e.stderr or e.stdout or str(e)).strip()[-500:]}')
 
 
 @app.route('/lessons')
