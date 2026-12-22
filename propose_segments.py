@@ -4464,13 +4464,32 @@ MONTAGE_CAPTION = re.compile(r'^(?:\w+ ){0,2}(?:highl(?!and)\w*|high\w{0,2}ght\w
                              r'^sneak peek|^(?:official )?trailer$|^teaser$|^recap$|^best moments$|'
                              # "In Today's Journey:" over ScenicIrelandDrives' openings (3md85O_bJxc to 0:30; user,
                              # 2026-10-26), OCR's "Today'$" too
-                             r'^in today ?s? (?:journey|drive|trip|ride|video|episode)')
+                             r'^in today ?s? (?:\w+ )?(?:journey|drive|trip|ride|video|episode)|'
+                             # "In this video you will see:" (2wJTTHiNnEs, in the mapping from 0:18 of over 2:43)
+                             r'^in ?th[i1]s video you will see')
+
+
+def _like(word, other):
+    return difflib.SequenceMatcher(None, word, other).ratio()
+
+
+def misread_caption(text):
+    """Whether a text is "In this video" as OCR misreads an ornate font: "fn tbfs vdeo", "jn Hiis video", "n this
+    video s" (helveticwalkers' openings: FkS-FdDVK7c offered from 0:09, its caption there to 2:06, pB6NdCrbhto from
+    0:18 of 2:16; user, 2026-12-22: "an indicator of the compilation of scenes in the beginning that should have been
+    cut out"). A short word, one like "this" and one like "video", a stray piece before or after them maybe."""
+    w = text.split()
+    return 3 <= len(w) <= 4 and any(
+        re.fullmatch(r'[a-z1]?[nmp]', a) and 3 <= len(b) <= 5 and _like(b, 'this') >= 0.5 and _like(c, 'video') >= 0.75
+        for a, b, c in ((w[i], w[i + 1], w[i + 2]) for i in range(min(2, len(w) - 2))))
 
 
 def caption_hit(texts):
-    """Whether one of the texts read in a frame (EasyOCR's boxes, or tesseract's lines) is a montage's caption."""
-    return any(len(c.split()) <= 6 and MONTAGE_CAPTION.search(c)
-               for c in (re.sub(r'[^a-z0-9 ]+', '', x.lower()).strip() for x in texts))
+    """Whether one of the texts read in a frame (EasyOCR's boxes, or tesseract's lines) is a montage's caption; "In
+    this video" also misread, or parted over two boxes (misread_caption)."""
+    read = [re.sub(r' +', ' ', re.sub(r'[^a-z0-9 ]+', ' ' if '_' in x else '', x.lower())).strip() for x in texts]
+    return any(len(c.split()) <= 6 and MONTAGE_CAPTION.search(c) for c in read) \
+        or any(misread_caption(c) for c in read + [f'{a} {b}' for a, b in zip(read, read[1:])])
 
 
 def montage_label(video_id, end, frames=4):
@@ -4486,6 +4505,9 @@ def montage_label(video_id, end, frames=4):
 
 # the opening read every this many seconds, at most this far in ("Coming Up Next" over 3:41 of i2NS-u3bqqM, 2026-10-22)
 CAPTION_STEP_S, CAPTION_MAX_S = 5, 360
+# with no cut after it the last scene dissolves into the drive, seconds after its caption went (helveticwalkers: 4-13 s
+# after the last second read with it in -h5KZLZgLt0, z4Xl6Nw_IUI and tqIWOYxcwa8, all three added from inside it)
+CAPTION_FADE_S = 10
 # a subscribe button put over the drive's opening (relaxingnaturewavessounds: "Welcome Eugene Walk Tour & Driving",
 # then an animated SUBSCRIBE button and bell to 0:14-0:19; user, 2026-12-17: "parts of opening sequence were not
 # filtered out and are in data", 2026-12-18: "audit other videos for such starting scenes"): text of it read in the
@@ -5108,7 +5130,7 @@ def caption_end(video_id, sig, texts=None):
                     break
         ev = np.asarray(sig.get('skips', np.zeros((0, 3)))).reshape(-1, 3)
         jumps = [t for t, score, _ in ev if last < t <= last + CAPTION_STEP_S + 5 and score >= 0.1]
-        return int(np.ceil(jumps[0])) if jumps else int(last + CAPTION_STEP_S / 2)
+        return int(np.ceil(jumps[0])) if jumps else int(last + CAPTION_FADE_S)
     try:
         stream = hd_stream(video_id, CAPTION_MAX_S + 1)
         # OCR reads the caption on some frames only (PF094oAMKvU: "In tis wu ye" at 0:03, nothing at 0:13,
@@ -5131,7 +5153,7 @@ def caption_end(video_id, sig, texts=None):
         return 0
     ev = np.asarray(sig.get('skips', np.zeros((0, 3)))).reshape(-1, 3)
     jumps = [t for t, score, _ in ev if last < t <= last + CAPTION_STEP_S + 5 and score >= 0.1]
-    return int(np.ceil(jumps[0])) if jumps else int(last + CAPTION_STEP_S / 2)
+    return int(np.ceil(jumps[0])) if jumps else int(last + CAPTION_FADE_S)
 
 
 CLOCK_JUMP_S = 6  # the camera's clock jumping this far ahead of the video for good: footage was cut out
@@ -7128,7 +7150,10 @@ VEHICLE_TITLE = [(3, re.compile('🏍')),
                  # says it"): 3 of 3 reviewed such titles approved as electric scooters
                  (6, re.compile(r'\b(?:e-?scooter|electric (?:kick )?scooter)s?\b', re.IGNORECASE)),
                  (4, re.compile(r'\b(?:bike (?:route|ride|tour|path|lane)s?|cycling|biking|cycle (?:ride|tour)|bicycle'
-                                r'|by bike|on (?:(?:a|my|the) )?bike|e-?bike)\b', re.I)),
+                                r'|by bike|on (?:(?:a|my|the) )?bike|e-?bike)\b'
+                                # "Bike from work to home", "Bike to work is fun" (2sOfMm2ciuA, H4lWkTzkUrI,
+                                # helveticwalkers; user, 2026-12-22: "bike in title", proposed as cars)
+                                r'|^\W*bike (?:from|to|through|around|across|along)\b', re.I)),
                  (3, re.compile(r'\b(?:motorcycle|motorbike|motor bike|moped)s?\b', re.I)),
                  # "bus 22 ride", "bus Z13 ride", "by bus", "bus route" (YdIDmVIjOk4, 9Nr4xAUyJKI were cars from
                  # the channel's history; user, 2026-10-20): 22 of 24 reviewed such titles were set to bus
@@ -7189,7 +7214,8 @@ DRIVE_TITLE = re.compile(r'\b(?:driv(?:e|es|ing)|road ?trips?|car rides?|dash ?c
 # a plain "bike" in the title of a channel that mostly rides two-wheelers is its motorbike ("Kathmandu 4K Bike Ride"
 # of eyeandi: 11 proposed as bicycles; user, 2026-11-16: "bike ride mean two-wheeler and not bicycle"); "cycling",
 # "bicycle" or "e-bike" still say a bicycle
-BIKE_ONLY_TITLE = re.compile(r'\b(?:bike (?:route|ride|tour|path|lane)s?|by bike|on (?:a|my) bike)\b', re.IGNORECASE)
+BIKE_ONLY_TITLE = re.compile(r'\b(?:bike (?:route|ride|tour|path|lane|from|to|through|around|across|along)s?|by bike'
+                             r'|on (?:a|my) bike)\b', re.IGNORECASE)
 BICYCLE_TITLE = re.compile(r'\b(?:cycling|biking|cycle (?:ride|tour)|bicycle|e-?bike)\b|🚲', re.IGNORECASE)
 NON_MOTOR = {4, 6, 7, 12}  # bicycle, electric scooter, monowheel, scooter (VEHICLE_TYPES)
 
@@ -7648,6 +7674,9 @@ def _state_and_country_keys():
     return frozenset(add_video.US_STATE_CODES) | frozenset(c.lower() for c in COUNTRIES)
 
 
+HASHTAG_LIST = 15  # more hashtags than this are a list for searches, not of this video
+
+
 def description_locality(description, df, boilerplate):
     """[locality, state, country] when a video description, without the channel's boilerplate, links and
     addresses, names exactly one locality of df, else None. A place name that is also an ordinary word
@@ -7662,7 +7691,20 @@ def description_locality(description, df, boilerplate):
     latin = sum(c.isascii() or '\u00c0' <= c <= '\u024f' for c in letters) / max(len(letters), 1)
     if found is None and latin < 0.5 and (en := english(text)):
         found = _title_locality(en, df, exact_case=True, word_needs_state=True)
-    return found
+    # ... or a hashtag, in lower case as they are written: "#finland #roadtrip #tampere #mcdonalds #tays" under
+    # "TAYS–MC Donalds – 4K" (Nx9dFgTNl48, qasrani; user, 2026-12-22: "tampere as hashtag in description")
+    return found or description_hashtag(text, df)
+
+
+def description_hashtag(text, df):
+    """[locality, state, country] of the one locality of df the hashtags of a description name (hashtag_locality), in
+    the one country another of them names, if any; else None."""
+    tags = re.findall(r'#\w+', text or '')
+    if not tags or len(tags) > HASHTAG_LIST:
+        return None
+    keys = {re.sub(r'\W', '', _name_key(t)) for t in tags}
+    named = {c for c in df['country'].dropna().unique() if re.sub(r'\W', '', _name_key(c)) in keys}
+    return hashtag_locality(' '.join(tags), df[df['country'].isin(named)] if named else df)
 
 
 CHAPTER_START = re.compile(r'^\W*(?:(\d{1,2}):)?(\d{1,2}):(\d{2})(?!\d)\W*(.+)$')
@@ -7786,6 +7828,8 @@ def chapter_localities(chapters, df, near_home=None, near=None, km=150, first=No
     open_road: a drive between towns, whose OPEN_ROAD_CHAPTER stretches have no locality. leg: (A, B) of a title
     ending in "A - B" (TITLE_LEG)."""
     locs = []
+    if isinstance(near_home, ChapterTowns):
+        near_home.chapters = [name for _, name in chapters]
     for start, name in chapters:
         if open_road and OPEN_ROAD_CHAPTER.match(CHAPTER_PREFIX.sub('', name.strip(' .!-'))):
             locs.append('open road')
@@ -8722,27 +8766,43 @@ NY_TOWN = re.compile(r"(?<![\w'])((?:[A-Z][\w'’.-]+\s+){0,2}[A-Z][\w'’-]{2,}
                      r"(?![\w'])(?!\s+City)")
 
 
+# ... and Quebec, the city's name and its province's: "Driving around Montpelier, Québec, Canada", "Place Versailles,
+# Montréal, Québec, Canada" were Québec City (c6mKMGNg2zw, Aaf3Zc-z8eM, qasrani; user, 2026-12-22: "quebec is state
+# here"): {the city's locality: (its state's name to look in, its region code, the town before the state's name)}
+QC_TOWN = re.compile(r"(?<![\w'])((?:[A-ZÀ-Þ][\w'’.-]+\s+){0,2}[A-ZÀ-Þ][\w'’-]{2,})(?:,\s*|\s+)(?:Qu[eé]bec|QC|PQ)"
+                     r"(?![\w'])(?!\s+City)")
+STATE_CITIES = {('New York', 'NY', 'United States'): ('New York', 'US-NY', NY_TOWN),
+                ('Québec City', 'QC', 'Canada'): ('Quebec', 'CA-QC', QC_TOWN)}
+
+
 def new_york_town(title, loc, df):
-    """[town, 'NY', 'United States'] when a title of the city New York writes a town of the state before its name
-    (NY_TOWN, NY_TOWN_KM), else None. Not a route's title, nor the county after "in" ("Driving by Oceanside in
-    Nassau, New York" is no Nassau near Albany: CharruaNYC, all approved as the city)."""
-    if any(r.search(title or '') for r in FROM_TO) or not loc or list(loc) != ['New York', 'NY', 'United States'] \
+    """[town, state, country] when a title of the city New York or Québec City writes a town of the state of that name
+    before it (STATE_CITIES, NY_TOWN_KM), else None. Not a route's title, nor the county after "in" ("Driving by
+    Oceanside in Nassau, New York" is no Nassau near Albany: CharruaNYC, all approved as the city)."""
+    if any(r.search(title or '') for r in FROM_TO) or not loc or tuple(loc) not in STATE_CITIES \
             or (row := add_video.get_existing_locality_row(df, *loc)[1]) is None:
         return None
+    state, region, pattern = STATE_CITIES[tuple(loc)]
     at = (float(row['lat']), float(row['lon']))
     # ("Tarrytown New York NY" names the state once; "New York, NY" is the city)
     title = re.sub(r'\bNew York[\s,]+(?:NY|N\.Y\.|New York)(?![\w\'])', 'New York', title or '')
-    for m in NY_TOWN.finditer(title):
+    for m in pattern.finditer(title):
         if re.search(r'\bin\s+$', title[:m.start(1)], re.IGNORECASE):
             continue
         words = m.group(1).split()
         for phrase in [' '.join(words[i:]) for i in range(len(words))]:
-            if phrase.lower() in NOT_PLACE or ordinary(phrase) or re.search(r'\b(?:York|NYC?)\b', phrase):
+            if phrase.lower() in NOT_PLACE or ordinary(phrase) or re.search(r'\b(?:York|NYC?|Qu[eé]bec)\b', phrase):
                 continue
-            h = _osm_place(f'{phrase}, New York', ('US',))
-            if h and h[-1] in ('city', 'town', 'village') and _name_key(h[0]) == _name_key(phrase) \
-                    and h[3] == 'US-NY' and NY_TOWN_KM[0] <= _km(*at, h[4], h[5]) <= NY_TOWN_KM[1]:
-                return [h[0], 'NY', 'United States']
+            h = _osm_place(f'{phrase}, {state}', (region[:2],))
+            # (one OpenStreetMap has nowhere in Quebec, as "Montpelier", misspelt, stays as the title writes it: the
+            # reviewer puts it on the map)
+            if not h and region == 'CA-QC' and phrase == m.group(1) \
+                    and re.search(rf'{re.escape(phrase)},\s*Qu[eé]bec,\s*Canada', title):
+                return [phrase, loc[1], loc[2]]
+            if h and h[-1] in ('city', 'town', 'village') and h[0] and h[3] == region \
+                    and _name_key(h[0]) == _name_key(phrase) \
+                    and NY_TOWN_KM[0] <= _km(*at, h[4], h[5]) <= NY_TOWN_KM[1]:
+                return [h[0], loc[1], loc[2]]
     return None
 
 
@@ -8815,14 +8875,19 @@ ADMIN_UNIT = re.compile(r'(?i)^(?:the )?(?:(?:district |regional |urban )?munici
 
 def _osm_town(a):
     """(town, kind) of an OpenStreetMap address: its city, town, village, municipality or hamlet, the first that is
-    no administrative unit (ADMIN_UNIT); Cyprus' villages are "Empa Community" (_osm_reverse)."""
+    no administrative unit (ADMIN_UNIT); Cyprus' villages are "Empa Community" (_osm_reverse). Albania's
+    municipality "Bashkia Dimal" is written as the town of its villages: the village, or Dimal without one."""
+    seat = None
     for kind in ('city', 'town', 'village', 'municipality', 'hamlet'):
         town = _osm_names(a.get(kind))[0] if a.get(kind) else None
+        if town and _country_code(a) == 'AL' and town.startswith('Bashkia '):
+            seat = seat or town[len('Bashkia '):]
+            continue
         if town and _country_code(a) == 'CY':
             town = re.sub(r'(?<=\w) (?:Community|Municipality)$', '', town)
         if town and not ADMIN_UNIT.search(town):
             return town, kind
-    return None, None
+    return (seat, 'town') if seat else (None, None)
 
 
 # OpenStreetMap boundaries of nature, no town's (see _osm_place)
@@ -12973,6 +13038,12 @@ def town_sign_split(p, sig_path, df, home=None, labelled=False):
     for (_, _, loc), read in zip(stretches, signs):
         if (e := next((e for e in towns if e.get('locality') == loc), None)) is not None:
             e['signs'] = sorted({tuple(x) for x in e.get('signs', []) + read})
+    for name, (lat, lon) in pos.items():  # a new town where its label or sign was found, no namesake elsewhere
+        for e in towns:
+            if e.get('locality') and _same_name(e['locality'][0], name) and not e.get('at') \
+                    and any(loc == e['locality'] for _, _, loc in stretches) \
+                    and add_video.get_existing_locality_row(df, *e['locality'])[1] is None:
+                e['at'] = [round(float(lat), 6), round(float(lon), 6)]
     p['signs_from'] = ents  # for the chapters, which name the towns better when they do (JszmgYHlqug)
     p['entries'] = towns
     p['note'] = (f"{p.get('note') or ''}; localities from the {source} (check them): " + ', '.join(
@@ -13244,6 +13315,15 @@ CHAPTER_STOP_KM = 150  # ... at least this far: a chapter's time is the video's,
 # Narooma to Eden, 95 km, in 30 min)
 
 
+# one-word chapters of a video that name no place, whatever village has the name
+CHAPTER_WORDS = {'intro', 'introduction', 'start', 'starting', 'begin', 'beginning', 'opening', 'outro', 'ending',
+                 'finish', 'finale', 'arrival', 'departure', 'welcome', 'goodbye', 'conclusion', 'preview', 'credits',
+                 'break', 'lunch', 'breakfast', 'dinner', 'coffee', 'pause', 'stop', 'rest', 'border', 'tunnel',
+                 'bridge', 'highway', 'mountain', 'mountains', 'forest', 'river', 'lake', 'coast', 'valley', 'village',
+                 'countryside', 'nature', 'traffic', 'rain', 'snow', 'sunset', 'sunrise', 'night', 'morning',
+                 'evening'}
+
+
 class ChapterTowns:
     """For chapter_localities, outside TOWN_SIGN_COUNTRIES: the town a chapter that is just a place name
     (chapter_place) is, looked up near the last one found, from the video's town (or start) on, farther the longer
@@ -13253,9 +13333,11 @@ class ChapterTowns:
     Stanwell Park, Wollongong, ..., Sale (user, 2026-12-01: "chapter names show localities", "towns on the way are
     chapter names"). when: the start of the chapter asked about, which chapter_localities sets."""
 
-    def __init__(self, ends, around, df):
+    def __init__(self, ends, around, df, title=None):
         self.ends, self.around, self.df = list(ends), tuple(around), df
         self.when = self.since = 0
+        self.chapters = []  # the video's chapter names, which chapter_localities sets
+        self.title = title or ''
         # a place within the video's own town is part of it: the barangays of a drive in Cotabato ("Tamontaka to
         # Downtown"; DiRrfFcWyYQ, reviewed as Cotabato), its "Cotabato City"
         row = add_video.get_existing_locality_row(df, *around[:3])[1]
@@ -13267,6 +13349,33 @@ class ChapterTowns:
         self.home, self.reach = tuple(around), _town_km(float(pop)) if pd.notna(pop) and pop > 0 else 2
         self.regions = {_name_key(x.name) for x in _subdivisions(_iso2(around[2]))} \
             | {_name_key(x) for x in add_video.US_STATE_CODES}
+
+    def _titled(self):
+        """(name keys of the chapters that are places, no roads, those of them the title names)."""
+        keys = {_name_key(place) for x in self.chapters if (place := chapter_place(x)) and not ROAD.search(x)}
+        title = _name_key(self.title)
+        return keys, {k for k in keys if re.search(rf'(?<!\w){re.escape(k)}(?!\w)', title)}
+
+    def _listed(self, name):
+        """A chapter of one capitalised word that is an English one too ("Strum") among chapters most of which are
+        places (3 or more), under a title naming several of its chapters' towns, else None: IZ1cufKoWhc's Dimal,
+        Kutalli, Strum, Roskovec, Kuman, ..., Fier; not the "Reading" and "Friendship" of a drive in Montego Bay."""
+        if len(self._titled()[1]) < 2:
+            return None
+        places = sum(bool(chapter_place(x)) for x in self.chapters)
+        name = name.strip(' .!')
+        return name if places >= 3 and places >= 0.6 * len(self.chapters) \
+            and re.fullmatch(r'[A-ZÀ-Þ][a-zà-ÿ]{3,}', name) and _name_key(name) not in GENERIC_ENDS \
+            and name.lower() not in NOT_PLACE | CHAPTER_WORDS else None
+
+    def _own_chapter(self, place, lat, lon):
+        """Whether a place in the reach of the video's own town is one of its own: the title names a drive through
+        several towns, that town has a chapter too, and OpenStreetMap has the place as the town at its point (Portëz,
+        3 km from Fier, before the chapter "Fier" of "DIMAL - ROSKOVEC - FIER"; a barangay's town there is its city,
+        and "Zvornik - Bosna i Hercegovina" stays Zvornik in its villages Divič and Kula Grad, as reviewed)."""
+        home, (keys, titled) = _name_key(self.home[0]), self._titled()
+        return len(titled) >= 2 and home in keys and _name_key(place) != home and bool(
+            (h := _osm_reverse(round(lat, 4), round(lon, 4))) and h[0] and _name_key(h[0]) == _name_key(place))
 
     def _km(self):
         return int(min(LEG_KMH * 3, max(CHAPTER_STOP_KM, (self.when - self.since) / 3600 * LEG_KMH)))
@@ -13286,7 +13395,7 @@ class ChapterTowns:
         if end := next((list(e) for e in self.ends if re.search(rf'(?<!\w){re.escape(e[0])}$', name.strip(), re.I)),
                        None):
             return end
-        if not (place := chapter_place(name)):
+        if not (place := chapter_place(name) or self._listed(name)):
             return None
         # a state or a country is no town: "Alabama" on a drive from Biloxi (IZkWt0fWvEA), there is an Alabama, NY
         if _name_key(place) in self.regions or title_countries(place):
@@ -13299,7 +13408,7 @@ class ChapterTowns:
         # (also the video's town as written another way: "Puchenii Moșneni" is Puchenii-Moșneni, LDdA8b54Zqs)
         squash = lambda x: re.sub(r'[\W_]+', '', _name_key(x))  # noqa: E731 (spaces and hyphens aside)
         same = bool(loc) and squash(loc[0]) == squash(self.home[0])
-        if same or _km(*self.home[3:5], hit[1], hit[2]) <= self.reach:
+        if same or _km(*self.home[3:5], hit[1], hit[2]) <= self.reach and not self._own_chapter(place, *hit[1:3]):
             return list(self.home[:3])
         # a town in Cyrillic in Latin letters, as the mapping writes Russian towns: "Петрово" is Petrovo (ETxS5j6sXgI)
         # (its English name when that is the name in Latin letters: Совьяки is Sovyaki; not a translated word,
@@ -13387,6 +13496,10 @@ def _town_near(name, home, km=60, bare=False):
         town = _osm_names(address.get('city') or address.get('town') or address.get('village'))[0]
         if bare and not town and _osm_type(r.raw) in ('suburb', 'city_district', 'quarter', 'hamlet', 'locality'):
             town = name
+        # ... and Albania's Roskovec and Strum are districts of the town "Bashkia Roskovec", their municipality: places
+        # of their own (IZ1cufKoWhc, albertvideomaker; user, 2026-12-22: "towns in chapter names", both were Kutalli)
+        if town and town.startswith('Bashkia '):
+            town = name if same else town[len('Bashkia '):]
     # "Kamakura-shi" is Kamakura: a Japanese city's, ward's or town's suffix is no part of its name
     town = re.sub(r'-(?:shi|ku|cho|chō|machi|mura|gun)$', '', town or '') or None
     # (with the state's ISO code: OpenStreetMap's English "Lucerne" is the subdivision "Luzern", code LU)
@@ -14556,6 +14669,8 @@ def process_channel(url, country, out_dir, pause_s=15, limit=None, download=True
             print(f'  town signs not used ({type(e).__name__})', flush=True)
         town_sign_hint(plan[vid], sig_path, out_dir, df)
         latin_localities(plan[vid])
+        with contextlib.suppress(Exception):  # (a lookup gone wrong must not stop the batch)
+            towns_on_route(plan[vid], df)
         shutil.rmtree(os.path.join(out_dir, f'{vid}_open.tmp'), ignore_errors=True)  # screen_locality's frames
         commit([vid])  # appears in an open review page straight away
 
@@ -14712,7 +14827,7 @@ def process_channel(url, country, out_dir, pause_s=15, limit=None, download=True
                     and (a0 := _locality_anchor(base, df) or (
                         (h := _osm_place(base[0], (_iso2(base[2]),))) and h[4] is not None
                         and (*base[:3], h[4], h[5]))) and a0[3] is not None:
-                near_town = ChapterTowns(named_ends, (*base[:3], a0[3], a0[4]), df)
+                near_town = ChapterTowns(named_ends, (*base[:3], a0[3], a0[4]), df, p['title'])
             leg = TITLE_LEG.search(p.get('drive_title') or p['title'])
             stretches = chapter_localities(video_chapters(metas[p['video']]), df[reach], near_town,
                                            near=at[3:5] if at else None, first=start or titled, open_road=bool(ends),
@@ -14980,6 +15095,8 @@ def process_channel(url, country, out_dir, pause_s=15, limit=None, download=True
                             'one city: no locality to give it')
     for p in new:
         latin_localities(p)
+        with contextlib.suppress(Exception):  # (a lookup gone wrong must not stop the batch)
+            towns_on_route(p, df)
     merges = load_merges()
     for p in new:  # a town the reviewer counts in a bigger city nearby (merged_locality): that city
         for e in p.get('entries', []):
@@ -16927,6 +17044,92 @@ def _found_at(locality, state, country):
         return None
 
 
+# a new town of a drive is looked up this near its other towns, then this near; known by its name alone this near
+ROUTE_REACH_KM = (60, 200, 400)
+
+
+def _placed(p, e, df):
+    """(lat, lon) of an entry's locality where it is known: in the mapping, put on the map, or on the drive's route;
+    None otherwise."""
+    row = add_video.get_existing_locality_row(df, *e['locality'])[1]
+    if row is not None:
+        return (float(row['lat']), float(row['lon'])) if pd.notna(row['lat']) else None
+    return tuple(e['at']) if e.get('at') else next(
+        ((la, lo) for la, lo, name in (p.get('route') or {}).get('stops', []) if name == e['locality'][0]), None)
+
+
+def near_others(p, e, df):
+    """(lat, lon) of the place of a new locality's name OpenStreetMap finds nearest the video's other localities, the
+    one before or after it first, else None: "Zwoleń - Radom" (g_Pu48rf_pA) went through the Gózd between them, not
+    the one 45 km north that the lookup by name took (user, 2026-10-18)."""
+    if not e.get('locality') or not (code := _iso2(e['locality'][2])) \
+            or add_video.get_existing_locality_row(df, *e['locality'])[1] is not None:
+        return None
+
+    def start(x):
+        return min((g['start'] for g in x['segments']), default=0)
+    others = sorted((x for x in p.get('entries', []) if x is not e and x.get('locality')
+                     and x['locality'] != e['locality']), key=lambda x: abs(start(x) - start(e)))
+    points = list(dict.fromkeys(at for x in others if (at := _placed(p, x, df))))[:3]
+
+    def near(km):
+        return next((h for at in points
+                     if (h := _osm_place(e['locality'][0], (code,), at, km)) and h[4] is not None), None)
+    towns = ('city', 'town', 'village')
+    hit = near(ROUTE_REACH_KM[0])
+    # (else, with only a quarter or a street of the name there, the best known place of it, not too far off: Mazatlán,
+    # 290 km from Puerto Vallarta, not something called so in Tepic)
+    if points and not (hit and hit[7] in towns):
+        h = _osm_place(', '.join(x for x in e['locality'][:2] if x), (code,))
+        if h and h[4] is not None and h[7] in towns \
+                and min(_km(*h[4:6], *q) for q in points) <= ROUTE_REACH_KM[2]:
+            hit = h
+        hit = hit or near(ROUTE_REACH_KM[1])
+    return (hit[4], hit[5]) if hit else None
+
+
+def towns_on_route(p, df):
+    """Put each new locality of a video with several on the map where the drive's other towns are, so its towns make
+    one route: DocgWp0RUz8 ("Drive in South Germany | Near Bodensee") was offered Heiligenberg, Beuren, Weildorf and
+    Salem, looked up by name alone in other parts of Germany (user, 2026-12-22: "find those towns the regions that
+    make more sense, for the driving route to be continuous"). With none of them known, the place of a name most of
+    the other names have a namesake near is taken first. A town with no such place is noted. Returns those set."""
+    ents = [e for e in p.get('entries', []) if e.get('locality') and e['segments']]
+    if len({tuple(e['locality']) for e in ents}) < 2:
+        return []
+    new = [e for e in ents if not _placed(p, e, df)
+           and add_video.get_existing_locality_row(df, *e['locality'])[1] is None]
+    if new and len(new) == len(ents):
+        options = {}
+        for e in new:
+            if code := _iso2(e['locality'][2]):
+                found = _nominatim('geocode', f"{e['locality'][0]}, {e['locality'][2]}", exactly_one=False, limit=20,
+                                   country_codes=[code], featuretype='settlement', language='en', timeout=15) or []
+                options[e['locality'][0]] = [(r.latitude, r.longitude) for r in found
+                                             if _same_name(_osm_name(r.raw), e['locality'][0])]
+        near = {(n, at): sum(any(_km(*at, *o) <= ROUTE_REACH_KM[0] for o in there) for m, there in options.items()
+                             if m != n) for n, here in options.items() for at in here}
+        best = max(near, key=near.get, default=None)
+        if not best or not near[best]:
+            return []
+        first = next(e for e in new if e['locality'][0] == best[0])
+        first['at'] = [round(x, 6) for x in best[1]]
+    done, lost = [e for e in new if e.get('at')], []
+    # from the towns known outwards: each new one is then near one placed already
+    known = [i for i, e in enumerate(ents) if _placed(p, e, df)]
+    for e in sorted((e for e in new if not e.get('at')),
+                    key=lambda e: min((abs(ents.index(e) - i) for i in known), default=0)):
+        if at := near_others(p, e, df):
+            e['at'] = [round(float(x), 6) for x in at]
+            done.append(e)
+        elif e['locality'][0] not in lost:
+            lost.append(e['locality'][0])
+    if lost and known:
+        p['note'] = (f"{p.get('note') or ''}; no {', '.join(lost)} found near the drive's other towns: check it on "
+                     'the map').lstrip('; ')
+    return done
+
+
 def localities_route(p, plan_dir, mapping):
     """{'path', 'stops'} for the review page's map of a video with several localities and no car route (split by
     its chapters or a GPS overlay; user, 2026-10-11): the GPS track if the picture has one, else straight lines
@@ -16964,6 +17167,8 @@ def localities_route(p, plan_dir, mapping):
                 lat, lon = float(row['lat']), float(row['lon'])
             elif e.get('at'):
                 lat, lon = e['at'][0], e['at'][1]
+            elif near := near_others(p, e, mapping):
+                lat, lon = near
             elif (code := _iso2(e['locality'][2])) and (h := _osm_place(
                     ', '.join(x for x in e['locality'][:2] if x), (code,))):
                 lat, lon = h[4], h[5]
@@ -17497,6 +17702,9 @@ def review(plan_path, port=None):
         # over 15 km away, at a namesake
         stops = ((p or {}).get('route') or {}).get('stops', [])
         near = next(((la, lo) for la, lo, name in stops if name == locality), None)
+        if not near and p and 0 <= entry < len(p['entries']):  # ... or near the drive's other towns
+            near = near_others(p, {**p['entries'][entry], 'locality': [
+                locality, request.args.get('state') or None, country]}, add_video.load_csv(add_video.FILE_PATH))
         try:
             lat, lon = new_locality_at(locality, request.args.get('state') or None, country)
         except Exception as e:  # the lookups raise anything from network errors to missing fields
@@ -17859,20 +18067,6 @@ def review(plan_path, port=None):
                 save(plan)
         return jsonify(log=log or ['nothing to add'])
 
-    def near_others(p, e):
-        """(lat, lon) of the place of a new locality's name OpenStreetMap finds nearest the video's other
-        localities, within 60 km, else None: "Zwoleń - Radom" (g_Pu48rf_pA) went through the Gózd between them,
-        not the one 45 km north that the lookup by name took (user, 2026-10-18)."""
-        df = add_video.load_csv(add_video.FILE_PATH)
-        if add_video.get_existing_locality_row(df, *e['locality'])[1] is not None:
-            return None
-        rows = [r for x in p['entries'] if x is not e and x.get('locality')
-                and (r := add_video.get_existing_locality_row(df, *x['locality'])[1]) is not None]
-        code = common.get_iso2_country_code(common.correct_country(e['locality'][2]))
-        at = rows and (float(rows[0]['lat']), float(rows[0]['lon']))
-        hit = at and code and _osm_place(e['locality'][0], (code,), at, 60)
-        return (hit[4], hit[5]) if hit else None
-
     def _apply(plan, log):
         for p in plan:
             for e in p.get('entries', []):
@@ -17889,7 +18083,8 @@ def review(plan_path, port=None):
                         near = next(((lat, lon) for lat, lon, name in (p.get('route') or {}).get('stops', [])
                                      if name == e['locality'][0]), None)
                         failed = LOOKUP_FAILURES[0]
-                        near = near or (None if e.get('at') else near_others(p, e))
+                        near = near or (None if e.get('at') else near_others(
+                            p, e, add_video.load_csv(add_video.FILE_PATH)))
                         if near is None and LOOKUP_FAILURES[0] > failed:
                             # placed without it, a new locality may land on a namesake far away (near_others)
                             raise RuntimeError('OpenStreetMap did not answer (too many requests or no connection); '
