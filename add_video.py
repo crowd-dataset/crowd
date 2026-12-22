@@ -891,18 +891,56 @@ PLAIN_LETTERS = str.maketrans({'Đ': 'D', 'đ': 'd', 'Ø': 'O', 'ø': 'o', 'Ł':
                                '’': "'", '‘': "'", 'ʻ': "'", 'ß': 'ss', 'ẞ': 'SS'})
 
 
+# countries that do not write their towns in Latin letters (ISO 3166-1 alpha-2): GeoNames' accents there are a
+# transliteration (Karāchi, Thessaloníki), not how the town is spelled
+TRANSLITERATED = set('AE AF AM BD BG BH BT BY CN CY DJ EG ER ET GE GR HK IL IN IQ IR JO KG KH KP KR KW KZ LA LB LK '
+                     'LY MK MM MN MO MR MV NP OM PK PS QA RU SA SD SY TH TJ TW UA YE'.split())
+
+
+def _plain_name(name):
+    """A name in letters without accents (Đồng Lê: Dong Le; Hoßkirch: Hosskirch)."""
+    return ''.join(c for c in unicodedata.normalize('NFKD', name.translate(PLAIN_LETTERS))
+                   if not unicodedata.combining(c))
+
+
+def accented_names(locality, iso2_code, data, lat, lon):
+    """The spelling with accents of a town written in plain letters, from the GeoNames places found for it (data, see
+    get_locality_data) within 15 km of lat, lon: [Čortanovci] for Cortanovci; [] without. Montreal had no Montréal
+    (user, 2026-12-22). Only of the same name, and not in countries of another script (TRANSLITERATED)."""
+    if not locality.isascii() or lat is None or lon is None or iso2_code in TRANSLITERATED:
+        return []
+
+    def same(name):
+        return ' '.join(_plain_name(name).replace('-', ' ').casefold().split())
+
+    names = []
+    for place in (data or {}).get('geonames') or []:
+        if place.get('countryCode') != iso2_code \
+                or geodesic((float(place['lat']), float(place['lng'])), (float(lat), float(lon))).km > 15:
+            continue
+        for name in (place.get('toponymName'), place.get('name')):
+            # (GeoNames has the Icelandic Ð for the Vietnamese Đ, and Romanian with cedillas for commas below)
+            name = (name or '').translate(str.maketrans({'’': "'", '‘': "'"}))
+            if iso2_code == 'VN':
+                name = name.replace('Ð', 'Đ')
+            elif iso2_code in ('RO', 'MD'):
+                name = name.translate(str.maketrans('ŞşŢţ', 'ȘșȚț'))
+            if not name.isascii() and same(name) == same(locality) and name not in names:
+                names.append(name)
+    return names[:1]
+
+
 def new_locality_row(locality, state, country, locality_aka=None, near=None, at=None):
     """Row values for a locality not yet in the mapping, looked up from the web services. near=(lat, lon): where
     the locality is known to be (footage filmed there); a lookup by name landing farther away found a namesake
     (Butler Township, PA in Butler County for the one near Hazleton), so near is used instead. at=(lat, lon):
     where the reviewer put it on the map, used as is. A name with accents also gets its plain spelling as an
-    alternative name (Guánica: Guanica)."""
+    alternative name (Guánica: Guanica), and one in plain letters its spelling with accents (accented_names)."""
     aka = [a.strip() for a in (locality_aka[1:-1].split(',') if isinstance(locality_aka, str)
                                else locality_aka or []) if a.strip()]
     # letters that are no letter plus accent come apart by hand: Đồng Lê is Dong Le, Lee’s Summit Lee's Summit
     # (both were left without a plain name; user, 2026-10-17)
-    plain = ''.join(c for c in unicodedata.normalize('NFKD', locality.translate(PLAIN_LETTERS))
-                    if not unicodedata.combining(c))
+    plain = _plain_name(locality)
     if plain != locality and plain.isascii() and plain not in aka:  # not for other scripts or letters like ß
         aka.append(plain)
     # a name with hyphens also goes with spaces: La Grande-Motte is La Grande Motte (user, 2026-11-28)
@@ -933,6 +971,10 @@ def new_locality_row(locality, state, country, locality_aka=None, near=None, at=
     if namesake or at:
         lat, lon = near
         traffic = get_traffic_index_lat_lon(lat, lon)
+    # the spelling with accents, unless OpenStreetMap or the reviewer gave one
+    if not any(a != locality and not a.isascii() and _plain_name(a).casefold() == locality.casefold() for a in aka):
+        for name in accented_names(locality, iso2_code, locality_data, lat, lon):
+            aka += [n for n in dict.fromkeys((name, ' '.join(name.replace('-', ' ').split()))) if n not in aka]
 
     if iso2_code == 'XK':
         country_population = 1578000
@@ -994,23 +1036,6 @@ def note_added(video_id):
         with open(FORM_ADDED + '.tmp', 'w') as f:
             json.dump(added, f)
         os.replace(FORM_ADDED + '.tmp', FORM_ADDED)
-
-
-# every save's rows as written (each row holding the video), one json line per save: the hub restores from it a save
-# that a mapping correction overwrote before the Merge (user, 2026-12-22: three Berlin videos saved 01:48-01:59 were
-# lost when a script copied mapping.csv over mapping-pavlo.csv at 06:11, and nothing else held them)
-FORM_ROWS = os.path.join(common.root_dir, '_output', 'proposals', 'form_rows.jsonl')
-
-
-def note_rows(df, video_id):
-    if not LOCK_SAVES or not video_id:  # as note_added: under the file's lock
-        return
-    rows = [i for i, cell in df['videos'].items() if video_id in _parse_flat_list_cell(cell)]
-    if rows:
-        os.makedirs(os.path.dirname(FORM_ROWS), exist_ok=True)
-        with open(FORM_ROWS, 'a', encoding='utf-8') as f:
-            f.write(json.dumps({'at': time.time(), 'video': video_id, 'file': FILE_PATH,
-                                'csv': df.loc[rows].to_csv(index=False)}, ensure_ascii=False) + '\n')
 
 
 # a save takes the file's lock only when this form runs on its own (__main__): the review pages' Apply and the hub
@@ -1631,7 +1656,6 @@ def _form():
 
                     save_csv(df, FILE_PATH)
                     note_added(video_id)
-                    note_rows(df, video_id)
                     message = "Video added or updated successfully."
                     if global_note_for_display:
                         message = message + " " + global_note_for_display
