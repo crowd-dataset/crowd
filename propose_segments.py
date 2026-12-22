@@ -13127,6 +13127,11 @@ def pin_town(stretches, t, loc):
     # to Arambol" at 2:37 (user, 2026-11-16: its 1:52-2:37 approved as Arambol)
     if old[0] <= min(a for a, _, _ in stretches) < t:
         t = old[0]
+    # ... and the town right before it on the way goes on until the sign: "BURNABY to VANCOUVER BC CANADA" lost its
+    # 4:44-14:27, Burnaby all through, between the estimated border and "Welcome to Vancouver" (UeDP1jKhT7I, and
+    # 1:08-3:24 of cOtUDsc3PfA; 2026-12-22); open road before it stays left out
+    stretches = [(a, min(t, old[1]) if x and b == old[0] < t and tuple(x) != tuple(loc) else b, x)
+                 for a, b, x in stretches]
     out = [(lo, hi, x) for a, b, x in stretches if not (x and tuple(x) == tuple(loc))
            for lo, hi in ((a, min(b, t)), (max(a, end), b)) if hi > lo]
     return sorted(out + [(t, end, loc)], key=lambda s: s[0])
