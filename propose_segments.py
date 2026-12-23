@@ -1716,9 +1716,10 @@ def split_picture(frames):
 # a batch whose videos mostly show the driver in a corner shows it in its others too, faint where the inset's
 # content matches the scenery next to it (hGZmmnwo75o: the light car window beside a light sky; user, 2026-10-31):
 # where PIP_BATCH_N of a batch's videos left out as picture-in-picture share an inset, its undecided videos with
-# PIP_BORDER of both inner borders there are left out too. Over all batches only livinginguernsey has such an inset
+# PIP_BORDER of both inner borders there are left out too (0.6 since 2026-12-23: RscdgNkIdvI's reads 0.66 and 0.92;
+# no other reviewed video of a batch with such an inset has 0.55-0.7 of both). Then only livinginguernsey had one
 # (20 videos): of its others 7 rejected pass, its 4 approved and 6 other rejected ones not (approved: 0.41 at most)
-PIP_BATCH_N, PIP_BORDER = 5, 0.7
+PIP_BATCH_N, PIP_BORDER = 5, 0.6
 
 
 def inset_borders(frames, rect):
@@ -8064,6 +8065,20 @@ def slavic_cases(name):
     return re.escape(name)
 
 
+SAINT_PLURAL = {'Guernsey', 'Jersey', 'Isle of Man', 'United Kingdom', 'Ireland'}
+
+
+def saint_plural(name, known):
+    """"St Martins", as people write the parish of St Martin ("GUERNSEY - Exploring Beautiful St Martins", V_eyPCofUYI;
+    user, 2026-12-23: "St Martins in title"; also St Sampsons, St Andrews), as a list; [] for other names, or when a
+    locality of known (names without apostrophes, in small letters) is called that: St. John's is not Saint John.
+    In SAINT_PLURAL only: "St. Johns River" and "St Georges Monastery" found a Saint John and St George in the US."""
+    if not re.fullmatch(r"(?:St\.?|Saint) [^\W\d_]+(?<!s)", name) or \
+            re.sub(r'^saint ', 'st ', _name_key(name)) + 's' in known:
+        return []
+    return [name + 's']
+
+
 def _title_locality(title, df, exact_case=False, word_needs_state=False, cases=None):
     # (in case endings only when nothing is named as written: "Kuševac 4K | ... Kod Đakova" is Kuševac, "Ulice ...
     # Grada Vukovara, Zagreb" Zagreb; of 33 reviewed titles that change otherwise 20 lost the reviewer's town)
@@ -8079,11 +8094,16 @@ def _title_locality(title, df, exact_case=False, word_needs_state=False, cases=N
     # the 4 kept named the country or the state (Bled, Slovenia; Angered, Sweden; Aspen, Colorado)
     named, low = set(title_countries(title or '')), (title or '').lower()
     found = set()
+    plural = re.search(r"\b(?:st\.?|saint) [^\W\d_]+s\b", low)
+    known = {re.sub(r'^saint ', 'st ', _name_key(re.sub(r"['’]", '', x))) for x in df['locality'].dropna()} \
+        if plural else ()
     for _, row in df.iterrows():
         names = [row['locality']]
         aka = row.get('locality_aka')
         if isinstance(aka, str) and aka.startswith('['):
             names += [a.strip() for a in aka[1:-1].split(',') if a.strip()]
+        if plural and row['country'] in SAINT_PLURAL:
+            names += [y for x in names if isinstance(x, str) for y in saint_plural(x, known)]
         for name in names:
             if not isinstance(name, str) or not name:
                 continue
