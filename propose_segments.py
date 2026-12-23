@@ -11942,7 +11942,8 @@ def split_route(p, df, home=None, sig_path=None):
             and (h := _osm_reverse(round(pt[0], 4), round(pt[1], 4)))
             and h[2] == common.get_iso2_country_code(common.correct_country(loc[2])) for pt in (links[0], links[-1])):
         links = None
-    shares, route = route_localities(p.get('drive_title') or p.get('title'), df, home, max_km=t1 / 3600 * MAX_KMH,
+    title = started_title(p, df, home, t1 / 3600 * MAX_KMH)
+    shares, route = route_localities(title, df, home, max_km=t1 / 3600 * MAX_KMH,
                                      map_path=map_route(sig, df), via_names=p.get('drive_via'),
                                      stop_names=p.get('drive_stops'), link_points=links)
     if not shares:
@@ -11988,7 +11989,7 @@ def split_route(p, df, home=None, sig_path=None):
         when = partial(np.interp, xp=[0.0, *(f for _, f, _ in anchors), 1.0],
                        fp=[t0, *(t for t, _, _ in anchors), max(t1, anchors[-1][0])])
     stretches = [(when(a), when(b), loc) for a, b, loc in shares]
-    stretches = ends_in_towns(stretches, segs, p.get('drive_title') or p.get('title'), df, home,
+    stretches = ends_in_towns(stretches, segs, title, df, home,
                               (route or {}).get('ends'), anchors)
     stretches = pin_others(stretches, timing, anchors, shares, route or {}, df)
     p['entries'] = split_by_stretches(segs, stretches)
@@ -12107,6 +12108,50 @@ def stated_times(description):
             t = 60 * t + int(x)
         out.append([t, m[1] or m[3]])
     return out
+
+
+# where a description says the drive starts: "Our drive starts in West Vancouver, British Columbia, Canada." under
+# "Vancouver to Whistler BC Canada on the Sea to Sky Highway" (2NMAWWdYNCo; user, 2026-12-23: its first 6 minutes, on
+# West Vancouver's freeway, were Vancouver's). The drive or its driver starts there, not the road ("Utah State Route 95
+# begins at Blanding"), and the name ends there ("starts at Thane-Mulund Check Naka", "the San Narciso border" do not)
+_DRIVE_WORD = r"(?i:(?:road\s+)?(?:drive|journey|trip|ride|tour|video|route))"
+FROM_TOWN = re.compile(
+    r"(?:\b(?i:our|this|my|today['’]s|the)\s+(?:[a-z]+\s+)?" + _DRIVE_WORD + r"\s+(?i:starts|begins|started|began)"
+    r"|\b(?i:we|i)\s+(?i:start|begin|depart|started|began|departed|set\s+off)"
+    r"(?:\s+(?i:our|this|my|the)\s+" + _DRIVE_WORD + r")?"
+    r"|\b(?i:start|begin|starting|beginning)\s+(?i:our|this|my|the)\s+" + _DRIVE_WORD + r")"
+    r"(?:\s+(?:off|out|today|here))?\s+(?:in|from|at)\s+(?:the\s+(?:town|city|village)\s+of\s+)?("
+    + _NAME_PLAIN + r")"
+    r"(?=\s*(?:[,.!;\n]|$|\s(?:and|at|then|where|on|in|to|heading|going|driving|with)\b))")
+LATER_PART = re.compile(r"\b(?:part|pt|teil|deel|partie|parte|day|leg)\.?\s*(?:[2-9]|1\d)\b", re.I)
+FROM_TOWN_KM = 25  # the stated start is at most this far from the title's
+
+
+def from_town(title, description):
+    """The place a description says the drive starts in (FROM_TOWN), unless the title names it already or is of a
+    later part of the trip; else None."""
+    m = FROM_TOWN.search(description or '')
+    if not m or LATER_PART.search(title or '') or \
+            re.search(rf'\b{re.escape(_name_key(m[1]))}\b', _name_key(title or '')):
+        return None
+    return m[1]
+
+
+def started_title(p, df, home, max_km):
+    """The title of a drive "from A to B" with the mapping town its description starts it in (drive_start) for A, when
+    that town is near A, or, A not found, within the drive's reach (max_km) of B; else the title as it is."""
+    title = p.get('drive_title') or p.get('title') or ''
+    name = p.get('drive_start')
+    m = next((m for r in FROM_TO if (m := r.search(title))), None) if name else None
+    towns = df[df['locality'].map(_name_key) == _name_key(name)].dropna(subset=['lat', 'lon']) if m else ()
+    if not len(towns):
+        return title
+    (a, start), (b, end) = drive_ends(title, df, home) or ((None, None), (None, None))
+    hit, reach = (a, FROM_TOWN_KM) if a else (b, max_km)
+    if not hit or any(x and _name_key(x[0]) == _name_key(name) for x in (start, end)) or \
+            min(_km(float(r.lat), float(r.lon), *hit[4:6]) for r in towns.itertuples()) > reach:
+        return title
+    return f'{title[:m.start(1)]}{name}{title[m.end(1):]}'
 
 
 def stated_towns(times, shares, route, df, t0, t1):
@@ -14839,6 +14884,8 @@ def process_channel(url, country, out_dir, pause_s=15, limit=None, download=True
             # the stops of the route the description links, and the chapters: where the drive is when (ui_HRUu8IY0)
             **({'drive_points': [list(x) for x in pts]} if (pts := maps_points(meta.get('description')))
                and any(r.search(english_states(dt)) for r in FROM_TO) else {}),
+            **({'drive_start': start} if any(r.search(english_states(dt)) for r in FROM_TO)
+               and (start := from_town(meta['title'], meta.get('description'))) else {}),
             **({'drive_times': said} if (said := stated_times(meta.get('description'))) else {}),
             **({'drive_chapters': [list(x) for x in chs]} if (chs := video_chapters(meta))
                and (any(r.search(english_states(dt)) for r in FROM_TO) or chapter_legs(chs)) else {}),
