@@ -11956,16 +11956,17 @@ def split_route(p, df, home=None, sig_path=None):
         if province and _name_key(province) != _name_key(h[0] or ''):
             timing = [x for x in signs if _name_key(x[1][0]) != _name_key(province)]
     when = sign_clock(timing, (route or {}).get('path'), df, t0, t1, marks, (route or {}).get('clock'))
+    # a road sign welcoming the drive to a town on the way is where that town starts (OkEXG95VyKk: "Welcome to
+    # the City of New Haven" at 97:15; user, 2026-10-18), when the towns stay in the order of the route
+    # (sign_anchors); every town a sign names is noted for the reviewer
+    anchors = sign_anchors(timing, shares, route or {}, t0)
+    if anchors:
+        when = partial(np.interp, xp=[0.0, *(f for _, f, _ in anchors), 1.0],
+                       fp=[t0, *(t for t, _, _ in anchors), max(t1, anchors[-1][0])])
     stretches = [(when(a), when(b), loc) for a, b, loc in shares]
     stretches = ends_in_towns(stretches, segs, p.get('drive_title') or p.get('title'), df, home,
-                              (route or {}).get('ends'))
-    # a road sign welcoming the drive to a town on the way is where that town starts (OkEXG95VyKk: "Welcome to
-    # the City of New Haven" at 97:15; user, 2026-10-18); every town a sign names is noted for the reviewer
-    welcomed = set()
-    for t, loc, _ in [x for x in timing if x[2]]:  # a town's first such sign: later ones are inside it already
-        if tuple(loc) not in welcomed:
-            welcomed.add(tuple(loc))
-            stretches = pin_town(stretches, t, loc)
+                              (route or {}).get('ends'), anchors)
+    stretches = pin_others(stretches, timing, anchors, shares, route or {}, df)
     p['entries'] = split_by_stretches(segs, stretches)
     # a town on the way is offered only where the picture can show it is town driving: without object counts or
     # town scenes no highway is cut, and its share of the route is highway as often as not (user, 2026-10-14:
@@ -13267,7 +13268,74 @@ def pin_town(stretches, t, loc):
     return sorted(out + [(t, end, loc)], key=lambda s: s[0])
 
 
-def ends_in_towns(stretches, segs, title, df, home=None, route_ends=None):
+ANCHOR_KMH, ANCHOR_SLACK_KM = 130, 3  # no drive gets farther along its route from one town's sign to the next
+ANCHOR_OFF_KM = 5  # a town the route's points missed lies this near the route
+
+
+def _route_km(route):
+    """(the route's path as an array, the km along it at each of its points, f(share of the drive) -> km along it)."""
+    p = np.asarray(route.get('path') or [], float).reshape(-1, 2)
+    d = np.r_[0, np.cumsum([_km(*a, *b) for a, b in zip(p, p[1:])])]
+    clock = route.get('clock') or [0, 1]
+    return p, d, lambda f: float(np.interp(f, np.linspace(0, 1, len(clock)), clock)) * d[-1]
+
+
+def _in_reach(a, b):
+    """Whether a drive at (second, km along the route) a can be at b later, going neither back nor too fast."""
+    return -ANCHOR_SLACK_KM <= b[1] - a[1] <= (b[0] - a[0]) / 3600 * ANCHOR_KMH + ANCHOR_SLACK_KM
+
+
+def sign_anchors(signs, shares, route, t0=0):
+    """[(second, share of the route, locality)] of the signs that welcome a drive to towns of its route, each where
+    that town starts along it: of all such signs the most towns that come in the order of the route, none reached
+    faster than ANCHOR_KMH (ties: the earliest). A motorway's direction sign is often read as a town's own: "Herentals"
+    1:24 into a drive from Tessenderlo, 25 km before it, "Utrecht" at 0:45 from Everdingen, so that a town came before
+    the ones on the way to it or in the middle of another (46 of 109 drives of wegeninnederlanddutchroadvideo; user,
+    2026-12-23). signs: sign_towns' [(second, locality, welcome)]; shares: route_localities' [(from, to, locality)].
+    Of 36 reviewed drives with such signs 17 change: the approved footage in its right town goes from 16593 to 18385 s,
+    all of it proposed from 21459 to 22098 s (10 videos better, 5 worse: kcKR_WoPDLI and 550yQReB0XU were approved with
+    towns against the route's order), and no drive is out of order (3 were, and 17 of 88 others)."""
+    p, _, km = _route_km(route)
+    if len(p) < 2:
+        return []
+    starts = {}
+    for i, (f, _, loc) in enumerate(shares):
+        if loc and i:
+            starts.setdefault(tuple(loc), []).append(f)
+    pts = sorted({(float(t), f, tuple(loc)) for t, loc, welcome in signs if welcome and t > t0
+                  for f in starts.get(tuple(loc), [])}, key=lambda x: x[:2])
+    pts.insert(0, (float(t0), 0.0, None))
+    best = {0: (0, 0.0, [])}  # the best chain of signs ending at each: (towns, -seconds, signs)
+    for i, x in enumerate(pts[1:], 1):
+        got = [(n + 1, s - x[0], c + [x]) for j, (n, s, c) in best.items()
+               if x[0] > pts[j][0] and x[1] > pts[j][1] and x[2] != pts[j][2]
+               and _in_reach((pts[j][0], km(pts[j][1])), (x[0], km(x[1])))]
+        if got:
+            best[i] = max(got, key=lambda c: c[:2])
+    return [(t, f, list(loc)) for t, f, loc in max(best.values(), key=lambda c: c[:2])[2]]
+
+
+def pin_others(stretches, signs, anchors, shares, route, df):
+    """The stretches with the towns signs welcome the drive to that the route's points missed (pin_town), each near the
+    route and in reach of the towns whose signs come before and after it."""
+    p, d, km = _route_km(route)
+    if len(p) < 2:
+        return stretches
+    done = {tuple(loc) for _, _, loc in shares if loc}
+    marks = [(0.0, 0.0)] + [(t, km(f)) for t, f, _ in anchors]
+    for t, loc, welcome in signs:
+        if not welcome or tuple(loc) in done or not (a := _locality_anchor(loc, df)):
+            continue
+        off = [_km(a[3], a[4], *x) for x in p]
+        here = (float(t), float(d[int(np.argmin(off))]))
+        if min(off) <= ANCHOR_OFF_KM and all(_in_reach(*sorted((m, here))) for m in marks):
+            done.add(tuple(loc))
+            marks.append(here)
+            stretches = pin_town(stretches, t, loc)
+    return stretches
+
+
+def ends_in_towns(stretches, segs, title, df, home=None, route_ends=None, anchors=()):
     """The stretches with the proposal's first segment in the drive's start town A and its last in the end town B
     where the route has them as rural road (wAseuJ91-S4, "Kansas City (Legends Outlets) to Lawrence, KS": the
     outlets lie beyond the disc _urban gives Kansas City; the first segment, 0:01-6:55 after the rural and highway
@@ -13280,12 +13348,16 @@ def ends_in_towns(stretches, segs, title, df, home=None, route_ends=None):
     (_, start), (_, end) = ends
     start, end = ((route_ends[0] or start), (route_ends[1] or end)) if route_ends else (start, end)
     first, last = min(segs, key=lambda x: x['start']), max(segs, key=lambda x: x['end'])
+    # ... but not where a town's sign (sign_anchors) says the drive had left A by then, or was not in B yet: "Opatija -
+    # Lovran - Medveja" is in Lovran at 11:59-12:43, its Medveja sign at 17:32 (kX6mnCaEaZg)
+    left = next((t for t, _, loc in anchors if not start or tuple(loc) != tuple(start)), float('inf'))
+    early = end and any(tuple(loc) == tuple(end) and last['end'] <= t for t, _, loc in anchors)
 
     def loc_at(t):
         return next((loc for a, b, loc in stretches if a <= t < b), stretches[-1][2])
     out = list(stretches)
     if start and loc_at(first['start']) is None:
-        cut = first['end']
+        cut = min(first['end'], left)
         out = [(0, cut, start)] + [(max(a, cut), b, loc) for a, b, loc in out if b > cut]
     if end and loc_at(max(last['end'] - 1, 0)) is None and last is not first:
         cut = last['start']
@@ -13300,9 +13372,10 @@ def ends_in_towns(stretches, segs, title, df, home=None, route_ends=None):
     def end_piece(seg):
         return seg['end'] - seg['start'] <= END_PIECE_S
     if start and len(order) > 1 and order[1]['start'] - order[0]['end'] >= ROLE_GAP_S and end_piece(order[0]):
-        cut = order[0]['end']
+        cut = min(order[0]['end'], left)
         out = [(0, cut, start)] + [(max(a, cut), b, loc) for a, b, loc in out if b > cut]
-    if end and len(order) > 1 and order[-1]['start'] - order[-2]['end'] >= ROLE_GAP_S and end_piece(order[-1]):
+    if end and not early and len(order) > 1 and order[-1]['start'] - order[-2]['end'] >= ROLE_GAP_S \
+            and end_piece(order[-1]):
         cut = order[-1]['start']
         out = [(a, min(b, cut), loc) for a, b, loc in out if a < cut] + [(cut, float('inf'), end)]
     return out
