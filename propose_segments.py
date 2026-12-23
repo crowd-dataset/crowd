@@ -7708,6 +7708,11 @@ def channel_hashtags(descriptions):
     return {t for t, n in counts.items() if n >= max(3, len(descriptions) / 3)}
 
 
+def own_text(description, boilerplate):
+    """A description without the lines its channel repeats (channel_boilerplate)."""
+    return '\n'.join(x for x in (description or '').splitlines() if x.strip() not in boilerplate)
+
+
 HASHTAG_LIST = 15  # more hashtags than this are a list for searches, not of this video
 
 
@@ -8870,14 +8875,31 @@ NY_TOWN = re.compile(r"(?<![\w'])((?:[A-Z][\w'’.-]+\s+){0,2}[A-Z][\w'’-]{2,}
 # here"): {the city's locality: (its state's name to look in, its region code, the town before the state's name)}
 QC_TOWN = re.compile(r"(?<![\w'])((?:[A-ZÀ-Þ][\w'’.-]+\s+){0,2}[A-ZÀ-Þ][\w'’-]{2,})(?:,\s*|\s+)(?:Qu[eé]bec|QC|PQ)"
                      r"(?![\w'])(?!\s+City)")
+
+
+def _br_town(name, code):
+    """The pattern of a town before a Brazilian state's name after a comma, a slash, a bar or a bracket ("Macae, Rio
+    de Janeiro"; "Sumaré Sao Paulo" is a quarter of the city), before its code ("Campinas - SP") or before Brazil."""
+    word = r"[A-ZÀ-Þ][\w'’]+"
+    return re.compile(rf"(?<![\w'’-])({word}(?:\s+(?:d[aeo]s?\s+)?{word}){{0,3}})"
+                      rf"(?:\s*[,/|(]\s*(?:{name}|{code}|(?i:bra[sz]il))|\s*[-–]?\s*{code})(?![\w'])")
+
+
+# ... and Rio de Janeiro and São Paulo: "Macae, Rio de Janeiro After Dark" was the city, 150 km away (WVshrN-r7G0,
+# lostinbrazilrj; user, 2026-12-23). Of 2,364 videos reviewed in the two cities this moves none out of them; it moves
+# 8 of lostinbrazilrj's, all to Macaé, which their titles or descriptions name
 STATE_CITIES = {('New York', 'NY', 'United States'): ('New York', 'US-NY', NY_TOWN),
-                ('Québec City', 'QC', 'Canada'): ('Quebec', 'CA-QC', QC_TOWN)}
+                ('Québec City', 'QC', 'Canada'): ('Quebec', 'CA-QC', QC_TOWN),
+                ('Rio de Janeiro', 'RJ', 'Brazil'): ('Rio de Janeiro', 'BR-RJ', _br_town(r'Rio\s+de\s+Jan\w*', 'RJ')),
+                ('Sao Paulo', 'SP', 'Brazil'): ('São Paulo', 'BR-SP', _br_town(r'S[ãa]o\s+Paulo', 'SP'))}
 
 
-def new_york_town(title, loc, df):
-    """[town, state, country] when a title of the city New York or Québec City writes a town of the state of that name
-    before it (STATE_CITIES, NY_TOWN_KM), else None. Not a route's title, nor the county after "in" ("Driving by
-    Oceanside in Nassau, New York" is no Nassau near Albany: CharruaNYC, all approved as the city)."""
+def state_town(title, loc, df, description=''):
+    """[town, state, country] when a title of a city named like its state (New York, Québec City, Rio de Janeiro, São
+    Paulo) writes a town of that state before it (STATE_CITIES, NY_TOWN_KM), else None. Not a route's title, nor the
+    county after "in" ("Driving by Oceanside in Nassau, New York" is no Nassau near Albany: CharruaNYC, all approved
+    as the city). In Brazil else the one such town the description writes so: "Riding Around Rio - Part 46", "a multi
+    Part Journy Around Macae, Rio de Janeiro" (1_4Hy4U56Po; user, 2026-12-23)."""
     if any(r.search(title or '') for r in FROM_TO) or not loc or tuple(loc) not in STATE_CITIES \
             or (row := add_video.get_existing_locality_row(df, *loc)[1]) is None:
         return None
@@ -8885,24 +8907,43 @@ def new_york_town(title, loc, df):
     at = (float(row['lat']), float(row['lon']))
     # ("Tarrytown New York NY" names the state once; "New York, NY" is the city)
     title = re.sub(r'\bNew York[\s,]+(?:NY|N\.Y\.|New York)(?![\w\'])', 'New York', title or '')
-    for m in pattern.finditer(title):
-        if re.search(r'\bin\s+$', title[:m.start(1)], re.IGNORECASE):
-            continue
+    brazil = region.startswith('BR-')
+    kinds = ('city', 'town', 'village', *(['municipality'] if brazil else []))
+
+    def towns(text):
+        for m in pattern.finditer(text):
+            # (Brazilian towns do come after "in": "Exploring Coconut Water in Macaé, RJ")
+            if not brazil and re.search(r'\bin\s+$', text[:m.start(1)], re.IGNORECASE):
+                continue
+            if (town := town_of(m, text)):
+                yield town
+
+    def town_of(m, text):
         words = m.group(1).split()
         for phrase in [' '.join(words[i:]) for i in range(len(words))]:
-            if phrase.lower() in NOT_PLACE or ordinary(phrase) or re.search(r'\b(?:York|NYC?|Qu[eé]bec)\b', phrase):
+            if phrase.lower() in NOT_PLACE or ordinary(phrase) or phrase[0].islower() \
+                    or re.search(r'(?i)\b(?:York|NYC?|Qu[eé]bec|Janeiro|Paulo)\b', phrase):
                 continue
             h = _osm_place(f'{phrase}, {state}', (region[:2],))
             # (one OpenStreetMap has nowhere in Quebec, as "Montpelier", misspelt, stays as the title writes it: the
             # reviewer puts it on the map)
             if not h and region == 'CA-QC' and phrase == m.group(1) \
-                    and re.search(rf'{re.escape(phrase)},\s*Qu[eé]bec,\s*Canada', title):
+                    and re.search(rf'{re.escape(phrase)},\s*Qu[eé]bec,\s*Canada', text):
                 return [phrase, loc[1], loc[2]]
-            if h and h[-1] in ('city', 'town', 'village') and h[0] and h[3] == region \
+            if h and h[-1] in kinds and h[0] and h[3] == region \
                     and _name_key(h[0]) == _name_key(phrase) \
                     and NY_TOWN_KM[0] <= _km(*at, h[4], h[5]) <= NY_TOWN_KM[1]:
                 return [h[0], loc[1], loc[2]]
-    return None
+        return None
+
+    # ("Praça de Conceição de Jacareí - Mangaratiba - RJ X Aeroporto Galeão" is a route: _jzC3Ko5wBE)
+    if brazil and re.search(r'(?i)\s(?:x|at[eé])\s', title):
+        return None
+    if (town := next(towns(title), None)) or not brazil:
+        return town
+    text = '\n'.join(x for x in (description or '').splitlines() if not ADDRESS_LINE.search(x))
+    found = {tuple(x) for x in towns(text)}
+    return list(found.pop()) if len(found) == 1 else None
 
 
 def town_before(title, loc, df):
@@ -14919,8 +14960,8 @@ def process_channel(url, country, out_dir, pause_s=15, limit=None, download=True
         if not guess and tagged_elsewhere(meta, locality, df):
             locality = None
         locality = (colon_town(meta['title'], country, df) or far_district(meta['title'], locality, df)
-                    or new_york_town(meta['title'], locality, df) or town_before(meta['title'], locality, df)
-                    or locality)
+                    or state_town(meta['title'], locality, df, own_text(meta.get('description'), boilerplate))
+                    or town_before(meta['title'], locality, df) or locality)
         touched.append(vid)
         dt = drive_title(meta['title'], meta.get('description'), meta.get('channel_id'))
         if not any(r.search(english_states(dt)) for r in FROM_TO) and analysed and (shown := screen_drive(sig_path)):
