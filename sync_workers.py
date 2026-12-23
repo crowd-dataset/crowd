@@ -112,9 +112,13 @@ def merge_plan(name, remote_plan):
             if i is None:
                 local.append(p)
                 added += 1
-            elif ((str(local[i].get('exclude', '')).startswith('could not analyse') or 'entries' not in local[i])
-                  and 'entries' in p):
-                local[i] = p  # failed or left out here, proposed there (a rule made less strict since)
+            elif 'entries' in p and (str(local[i].get('exclude', '')).startswith('could not analyse')
+                                     or 'entries' not in local[i] and not local[i].get('undo')
+                                     and (seen is None or changed_there)):
+                # failed or left out here, proposed there (a rule made less strict since); not one left out here since
+                # the worker's copy came, which each sync offered again (SCbM7mwuHrc and 3 more Dutch motorway
+                # drives; 2026-12-23)
+                local[i] = p
                 added += 1
             elif p != local[i] and 'entries' in p and untouched(local[i]) and untouched(p) and changed_there:
                 # proposed again there (P3PHxtIMZEo: its GPS split came after the first copy); never a left-out copy
