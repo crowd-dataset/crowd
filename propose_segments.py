@@ -11151,6 +11151,7 @@ TITLE_PARTS = re.compile(r'\s+[-–—|]\s+|,\s+|\s*\|\s*')  # a title's parts: 
 
 
 ARROW = re.compile(r'\s*(?:→|->|⇒)\s*')
+DASHCAM_LEAD = re.compile(r'^\W*dash ?cam(?:\s+(?:beelden|video|footage))?\s+(?:nabij\s+)?', re.I)
 
 
 def drive_title(title, description, channel=None):
@@ -11163,6 +11164,12 @@ def drive_title(title, description, channel=None):
     # (and the roads after "Via", which ran on into the last town's name: "Amsterdam Via")
     if '》' in title and '《' not in title:
         title = re.sub(r'\s+via\b:?.*$', '', re.sub(r'\s*-*》\s*', ' → ', title), flags=re.IGNORECASE)
+        # ... "Dashcam Beelden Best 》 Nuenen" starts in Best, not in a "Dashcam Beelden Best" no map has: 26 of the
+        # channel's drives between two towns came as one town (user, 2026-12-23: "correct them"); the first town to
+        # the last, however written ("'s-Hertogenbosch", "Huis ter Heide"), not of streets after a town's colon
+        stops = [x.strip(' .') for x in re.split(r'\s*→\s*', DASHCAM_LEAD.sub('', title))]
+        if ':' not in title and len(stops) >= 2 and stops[0] and stops[-1]:
+            return f'from {stops[0]} to {stops[-1]}'
     if ends := bus_title_ends(title, channel):
         return f'from {ends[0]} to {ends[1]}'
     if any(r.search(english_states(title)) for r in FROM_TO):
