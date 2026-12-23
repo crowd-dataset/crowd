@@ -328,13 +328,13 @@ def paces(rows, now):
 QUEUE_PHASES = [((1,), 'Refresh 1: subscriptions, new uploads'),
                 ((2,), "Refresh 2: the sheet's processed channels, new uploads"),
                 ((3,), "Refresh 3: the sheet's unfinished channels, every video"),
-                ((4, 5), 'Refresh 4-5: highway and country drives, held back and analysed the very last'),
+                ((4, 5), 'Refresh 4-5: highway and country drives, held back and analysed after the rest'),
                 ((6,), 'Refresh 6: channels added to the sheet from the mapping, new uploads'),
                 ((7,), 'Refresh 7: subscriptions again, uploads since the first round'),
                 ((8,), 'Refresh 8: light channels in full, only parked stops and day and night')]
 HELD = [('us', 'deferred:us:', 'Held back: US videos of channels elsewhere'),
-        ('multi_city', 'deferred:', 'Held back: drives through several localities'),
-        ('long', 'deferred:long:', 'Held back: videos over an hour (the very last)')]
+        ('long', 'deferred:long:', 'Held back: videos over an hour'),
+        ('multi_city', 'deferred:', 'Held back: drives through several localities (the very last)')]
 FINISHED = ('reviewed', 'marked', 'rejected', 'duplicate')
 SHEET_S = 3600
 sheet = {'at': 0, 'rows': None}  # the channels sheet as last read, at most every SHEET_S
