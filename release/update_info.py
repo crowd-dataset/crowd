@@ -1,19 +1,28 @@
 # by Pavlo Bazilinskyy <pavlo.bazilinskyy@gmail.com>
-"""Refresh mapping_metadata.csv: fetch title, upload date, channel, views, description and chapters (pytubefix) of
-every mapping video not in it yet, and again of those with a missing title, upload date, channel or views. Rows of
-videos no longer in the mapping are dropped (the ids of the other rows stay).
+"""Refresh mapping_metadata.csv: fetch title, upload date, channel, views, description and chapters of every mapping
+video not in it yet, and again of those with a missing title, upload date, channel or views. Rows of videos no longer
+in the mapping are dropped (the ids of the other rows stay).
 
-Each video is written to the file as soon as its metadata is fetched: a new video is appended as a row (instant, also
-for a large file), so nothing is lost when a run is interrupted. A retried video is rewritten in place (the whole file,
-atomically) only when the retry succeeds, and a failed retry leaves its row as it was."""
+The YouTube Data API ("youtube_api_key" in the secret file) gives 50 videos a call and 10,000 calls a day. YouTube
+answers "429 Too Many Requests" to pytubefix after about 100 videos, which left 12,318 videos without a title from
+2026-10-26 to 2026-12-21, so pytubefix is only used without a key or when the API does not answer. A video the API does
+not know is private or removed.
+
+The API's videos are written BATCH at a time, pytubefix's as soon as each is fetched, so an interrupted run keeps what
+it has: a new video is appended as a row, a retried one rewritten in place (the whole file, atomically) only when the
+retry succeeds; a failed retry leaves its row as it was."""
 
 import pandas as pd
 from pytubefix import YouTube
 from tqdm import tqdm
 from datetime import datetime, timedelta
+from zoneinfo import ZoneInfo
 import os
+import re
+import requests
 import socket
 import sys
+import time
 import csv
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))  # top folder: common, logmod, ...
 os.chdir(sys.path[0])  # files such as mapping.csv are opened relative to the top folder
@@ -31,6 +40,9 @@ csv_headers = [
     "id", "video", "title", "upload_date", "channel", "views", "description",
     "chapters", "segments", "date_updated"
 ]
+API = "https://www.googleapis.com/youtube/v3/videos"
+PER_CALL = 50  # videos the API takes in one call
+BATCH = 1000  # videos written at a time (the whole file is rewritten for retried ones)
 socket.setdefaulttimeout(60)  # a stalled YouTube connection must not hang the weekly job forever
 
 
@@ -117,6 +129,77 @@ def get_video_info(video_id):
         }
 
 
+EMPTY = {"title": "", "upload_date": "", "channel": "", "views": "", "description": "", "chapters": ""}
+
+
+def chapters_of(description):
+    """The chapters YouTube makes of a description: its longest list of rising times from 0:00, at least 3 of them, as
+    [{"title", "timestamp"}] like get_video_info."""
+    best, now = [], []
+    for line in str(description or "").splitlines():
+        m = re.match(r"\W*((?:\d{1,2}:)?\d{1,2}:\d{2})\b\W*(.*)", line.strip())
+        if not m:
+            continue
+        seconds = 0
+        for part in m[1].split(":"):
+            seconds = seconds * 60 + int(part)
+        if seconds == 0:
+            now = []
+        elif not now or seconds <= now[-1][0]:
+            now = []  # not from 0:00, or not rising: no list
+            continue
+        now.append((seconds, m[2].strip()))
+        best = max(best, now, key=len)  # the first of the longest; now grows in place while it is the best
+    return [{"title": t, "timestamp": str(timedelta(seconds=s))} for s, t in best] if len(best) >= 3 else []
+
+
+def api_info(item):
+    """The metadata fields of one video of the API's answer."""
+    snippet = item["snippet"]
+    # the day in US Pacific time, as pytubefix gives it
+    day = datetime.fromisoformat(snippet["publishedAt"].replace("Z", "+00:00")).astimezone(
+        ZoneInfo("America/Los_Angeles"))
+    return {
+        "video": item["id"],
+        "title": clean_text(snippet["title"]),
+        "upload_date": day.strftime("%d%m%Y"),
+        "channel": snippet["channelId"],
+        "views": to_int_safe(item.get("statistics", {}).get("viewCount")),  # 0 when the channel hides it
+        "description": clean_text(snippet.get("description", "")),
+        "chapters": clean_text(chapters_of(snippet.get("description"))),
+    }
+
+
+def fetch_api(video_ids, key, get=requests.get, wait=5):
+    """{video: its metadata fields} of video_ids by the YouTube Data API, empty fields for the videos it does not know
+    (private or removed). Videos of a call that failed three times are left out: they are fetched another way."""
+    found = {}
+    for i in range(0, len(video_ids), PER_CALL):
+        ids = video_ids[i:i + PER_CALL]
+        for attempt in range(3):
+            try:
+                answer = get(API, params={"part": "snippet,statistics", "id": ",".join(ids), "key": key}, timeout=30)
+                items = answer.json()["items"] if answer.status_code == 200 else None
+                problem = f"HTTP {answer.status_code}"
+            except (requests.RequestException, ValueError, KeyError) as e:
+                items, problem = None, type(e).__name__  # never the message: its address holds the key
+            if items is not None:
+                found.update({v: {"video": v, **EMPTY} for v in ids})
+                found.update({item["id"]: api_info(item) for item in items})
+                break
+            logger.info("❌ the YouTube Data API failed: {}", problem)
+            time.sleep(wait * (attempt + 1))
+    return found
+
+
+def api_key():
+    """The YouTube Data API key of the secret file, '' without one."""
+    try:
+        return common.get_secrets("youtube_api_key") or ""
+    except (OSError, KeyError, ValueError):
+        return ""
+
+
 def save(df, path=metadata_file):
     """Write df to the metadata file atomically (the weekly job pushes it); views as integers."""
     df = df.copy()
@@ -145,9 +228,10 @@ def append_row(path, info):
 CRITICAL_COLUMNS = ["title", "upload_date", "channel", "views"]
 
 
-def update(df_map, path=metadata_file, fetch=get_video_info):
+def update(df_map, path=metadata_file, fetch=get_video_info, fetch_many=None):
     """Fetch the metadata of the uploads of df_map that are not in the file yet, and retry those with missing values;
-    returns (new videos, retries that succeeded, retries that failed again)."""
+    returns (new videos, retries that succeeded, retries that failed again). fetch_many (a list of videos ->
+    {video: fields}) is asked first, BATCH videos at a time, and fetch for each video it leaves out."""
     # all video IDs found in the mapping file, with the number of locality records each is in
     video_count = pd.Series([vid for row in df_map["videos"] for vid in parse_videos(row)]).value_counts().to_dict()
     unique_video_ids = list(video_count.keys())
@@ -190,32 +274,35 @@ def update(df_map, path=metadata_file, fetch=get_video_info):
     added = []  # rows appended to the file in this run (existing_df holds the rows that were in it before)
     new, retried_ok, retried_failed = 0, 0, 0
 
-    for vid in tqdm(videos_to_fetch):
-        vid = str(vid)
-        info = fetch(vid)
-        info["segments"] = video_count.get(vid, 1)
-        info["date_updated"] = now
-        fetched = not any(is_missing(info.get(c)) for c in CRITICAL_COLUMNS)
-        mask = existing_df["video"] == vid
-
-        if mask.any():  # a retry
-            if not fetched:  # keep what the row has: a failed request must not blank its fields
-                retried_failed += 1
-                continue
-            for col, val in info.items():
-                existing_df.loc[mask, col] = val
-            rows = pd.concat([existing_df, pd.DataFrame(added, columns=csv_headers)], ignore_index=True)
-            save(rows, path)
-            retried_ok += 1
-            logger.info(f"💾 updated {vid} in the metadata file")
-        else:  # a new video: appended at once, also when the fetch failed (the next run retries it)
-            current_id += 1
-            info["id"] = current_id
-            info["views"] = to_int_safe(info.get("views"))
-            append_row(path, info)
-            added.append({h: info.get(h, "") for h in csv_headers})
-            new += 1
-            logger.info(f"💾 added {vid} to the metadata file")
+    row_of = {v: i for i, v in existing_df["video"].items()}
+    videos_to_fetch = [str(v) for v in videos_to_fetch]
+    size = BATCH if fetch_many else 1
+    for start in tqdm(range(0, len(videos_to_fetch), size)):
+        batch = videos_to_fetch[start:start + size]
+        infos = fetch_many(batch) if fetch_many else {}
+        rewrite = False
+        for vid in batch:
+            info = infos.get(vid) or fetch(vid)
+            info["segments"] = video_count.get(vid, 1)
+            info["date_updated"] = now
+            if vid in row_of:  # a retry
+                if any(is_missing(info.get(c)) for c in CRITICAL_COLUMNS):
+                    retried_failed += 1  # keep what the row has: a failed request must not blank its fields
+                    continue
+                for col, val in info.items():
+                    existing_df.at[row_of[vid], col] = str(val)
+                rewrite = True
+                retried_ok += 1
+            else:  # a new video: appended at once, also when the fetch failed (the next run retries it)
+                current_id += 1
+                info["id"] = current_id
+                info["views"] = to_int_safe(info.get("views"))
+                append_row(path, info)
+                added.append({h: info.get(h, "") for h in csv_headers})
+                new += 1
+        if rewrite:
+            save(pd.concat([existing_df, pd.DataFrame(added, columns=csv_headers)], ignore_index=True), path)
+        logger.info(f"💾 {start + len(batch)} of {len(videos_to_fetch)} videos done")
     return new, retried_ok, retried_failed
 
 
@@ -225,5 +312,9 @@ def update(df_map, path=metadata_file, fetch=get_video_info):
 
 if __name__ == "__main__":
     split_large_files.join(metadata_file)  # the file may be stored in parts
-    result = update(pd.read_csv(common.get_configs("mapping")))
+    key = api_key()
+    if not key:
+        logger.warning("⚠️ no youtube_api_key in the secret file: fetching with pytubefix, which YouTube soon refuses")
+    result = update(pd.read_csv(common.get_configs("mapping")),
+                    fetch_many=(lambda videos: fetch_api(videos, key)) if key else None)
     logger.info("✅ done: {} new, {} retries succeeded, {} retries failed again.", *result)
