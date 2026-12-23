@@ -102,7 +102,7 @@ def merge_plan(name, remote_plan):
             seen = json.load(f)
     except (OSError, ValueError):
         seen = None
-    added = 0
+    added = moved = 0
     with ps.plan_lock(path):
         local = json.load(open(path)) if os.path.exists(path) else []
         index = {p['video']: i for i, p in enumerate(local)}
@@ -132,13 +132,17 @@ def merge_plan(name, remote_plan):
                 # stands still a second" at 06:36, offered for review from the 02:47 copy; user, 2026-11-19)
                 local[i] = p
                 added += 1
+            elif 'entries' not in p and local[i].get('deferred') and p != local[i] and changed_there:
+                # held back here and there, now for another reason or left out: the status page counts these
+                local[i] = p
+                moved += 1
         # rejected in review here: what the worker proposed before it heard is rejected too (user, 2026-10-17:
         # tonechkanz offered again an hour after its rejection)
         rejected = (ps.reject_undecided(local)
                     if os.path.exists(os.path.join(rc.ROOT, name, ps.CHANNEL_REJECTED)) else 0)
         # written only when changed: its time is when the reviewer last decided (review_hub.stop_finished_pages; a
         # rewrite every hour kept all finished pages up, 2026-10-20)
-        if added or rejected or not os.path.exists(path):
+        if added or moved or rejected or not os.path.exists(path):
             with open(path + '.tmp', 'w') as f:
                 json.dump(local, f, indent=1)
             os.replace(path + '.tmp', path)
