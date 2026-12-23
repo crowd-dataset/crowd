@@ -8748,6 +8748,50 @@ DISTRICT_KM = 30
 DISTRICT_TYPES = {'district', 'city_district', 'county', 'borough', 'suburb'}
 
 
+# a title that opens on its town and a colon, the streets driven after it: "Dashcam Beelden Tiel: Parkeergarage
+# Westluidense Poort 》Nieuwe Tielseweg 》N834." (DU_xCOwMZHQ, wegeninnederlanddutchroadvideo; user, 2026-12-23: "city in
+# title", proposed with no locality: the garage and the street are places too, and two places decide nothing)
+COLON_TOWN = re.compile(r"^\W*(?P<cam>(?i:dash ?cam)(?:\s+(?i:beelden|video|footage))?\s+)?"
+                        r"(?P<town>['’]?[^\W\d_][^:;|,!?》→()]{1,40}?)\s*(?:\([^)]*\)\s*)?:\s*(?P<rest>[^\s\d].*)$")
+COLON_ROUTE = re.compile(r'》|→|➡|➜|⟩|-+>|(?i:weg|straat|laan|dreef|plein|singel|gracht|kade|straße|strasse)\b')
+# ... not a motorway drive that starts by the town: "Soesterberg: A28 Toerit Soesterberg ----》Knooppunt Hoevelaken"
+# (of 6 reviewed of the channel none was approved in the town before the colon), but "Amersfoort: N199
+# Bunschoterstraat". Of 5 reviewed titles this reads, 4 are in that town, 1 in the next (Huizen: ... Toerit Bussum)
+COLON_ROAD = re.compile(r'(?i)^(?:(?:nabij\s+)?A\s?\d'
+                        r'|(?:(?:[AN]\s?\d+(?:/[AN]?\s?\d+)*(?:\s*\([^)]*\))?|en|nabij)[\s/]*)*'
+                        r'(?:knooppunt|toerit|afrit|aansluiting|verzorgingsplaats|vzp|carpoolplaats|[\w-]+ ring\b|$'
+                        r'|[》→➡➜⟩.,-]))')
+
+
+def colon_town(title, country, df):
+    """[locality, state, country] of the town a title writes before a colon, then the streets it drives (COLON_TOWN):
+    the mapping's locality of that name in the country (the one the title names, else the channel's), else the town
+    or village OpenStreetMap has there by that very name; None otherwise. Of "Wormerveer/Krommenie:" the first."""
+    m = COLON_TOWN.match(unicodedata.normalize('NFC', title or ''))
+    if not m or COLON_ROAD.match(m['rest']) or not (m['cam'] or COLON_ROUTE.search(m['rest'])):
+        return None
+    named = title_countries(title)
+    if len(named) > 1:
+        return None
+    country = named[0] if named else country
+    town = m['town'].split('/')[0].strip()
+    # (the country written first: "België Olen: N152 ...")
+    if named and len(words := town.split()) > 1 and country in title_countries(words[0]):
+        town = ' '.join(words[1:])
+    code = _iso2(country)
+    if not code or not town[:1].strip("'’") and len(town) < 4 or ordinary(town) or _name_key(town) in _country_keys():
+        return None
+    key = _name_key(town)
+    rows = [r for r in df[df['country'] == country].itertuples() if key in {
+        _name_key(x) for x in [r.locality] + add_video._parse_flat_list_cell(r.locality_aka)}]
+    if len(rows) == 1:
+        return [rows[0].locality, rows[0].state if isinstance(rows[0].state, str) else None, country]
+    hit = None if rows else _osm_place(town, (code,))
+    if hit and hit[0] and hit[7] in ('city', 'town', 'village', 'municipality') and _name_key(hit[0]) == key:
+        return [hit[0], _new_state(hit, df, country, hit[4:6]), country]
+    return None
+
+
 def far_district(title, loc, df):
     """[district, state, country] when the word just before the locality's name in the title is an administrative
     district of it (OpenStreetMap) DISTRICT_KM or more from its mapping point, else None."""
@@ -14610,8 +14654,9 @@ def process_channel(url, country, out_dir, pause_s=15, limit=None, download=True
                 guess = (_title_locality(meta['title'], df[pop >= BIG_CITY_ANYWHERE])
                          or _title_locality(meta['title'], df[pop >= BIG_CITY_NAMED], exact_case=True))
         locality = title_city(meta['title'], guess, df)
-        locality = (far_district(meta['title'], locality, df) or new_york_town(meta['title'], locality, df)
-                    or town_before(meta['title'], locality, df) or locality)
+        locality = (colon_town(meta['title'], country, df) or far_district(meta['title'], locality, df)
+                    or new_york_town(meta['title'], locality, df) or town_before(meta['title'], locality, df)
+                    or locality)
         touched.append(vid)
         dt = drive_title(meta['title'], meta.get('description'), meta.get('channel_id'))
         if not any(r.search(english_states(dt)) for r in FROM_TO) and analysed and (shown := screen_drive(sig_path)):
