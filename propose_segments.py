@@ -11321,6 +11321,12 @@ def screen_drive(sig_path):
     return None
 
 
+# "between A & B" of two names, neither a street: "HIGHWAY 16 between TERRACE, BRITISH COLUMBIA (BC) CANADA & PRINCE
+# RUPERT" (0WlW7O1ThDw), whose ends no FROM_TO pattern reads; all 10 such held titles of freejazzvan are such drives
+BETWEEN_TITLE = re.compile(r"\b(?i:between)\s+(?=[A-ZÀ-Þ])[^|]+?\s(?:&|(?i:and|to))\s+(?=[A-ZÀ-Þ])[^|]+")
+BETWEEN_STREETS = re.compile(r'(?i)\b(?:st|street|ave|avenue|road|rd|blvd|boulevard|drive|lane|bridge|way)\b')
+
+
 def multi_city(meta, df, home=None):
     """Why a video, by its title or chapters, drives through more than one locality, else None: a drive from one
     town to another, to or away from a town, or chapters naming two or more localities (user, 2026-10-13: single
@@ -11341,6 +11347,8 @@ def multi_city(meta, df, home=None):
     if ends and m and sum(bool(loc) for _, loc in ends) == 1 and not area_city(title, df, home) \
             and not any(_generic_end(x) for x in m.groups()):
         return 'a drive from one town to another (one end not found)'
+    if (m := BETWEEN_TITLE.search(meta.get('title') or '')) and not BETWEEN_STREETS.search(m[0]):
+        return 'a drive between two places'
     if (loc := _title_locality(title, df)) and (role := title_role(title, loc)):
         return f"a drive {'to' if role == 'end' else 'away from'} {loc[0]}"
     # with the title's: "Pacific Coast in Los Angeles" whose chapters reach Malibu (5Du7Q0t-8Ns)
@@ -14364,7 +14372,9 @@ def process_channel(url, country, out_dir, pause_s=15, limit=None, download=True
     downloaded: each video is proposed whole from its metadata, and a later run with download analyses
     those not decided yet. only: just these video ids (to propose again ones taken out of the plan). single_city:
     a video through several localities (multi_city) is held back in the plan ("deferred"); deferred: propose those
-    now, and nothing else ('us': the videos in the US of a channel elsewhere, held back until the US step).
+    now, and nothing else ('us': the videos in the US of a channel elsewhere, held back until the US step; 'long' and
+    'highway' the videos over an hour and the likely highway drives, of which those through several localities wait on
+    for 'multi_city', the last pass of all; user, 2026-12-23: "for now offer single city drives").
     """
     os.makedirs(out_dir, exist_ok=True)
     plan_path = os.path.join(out_dir, 'plan.json')
@@ -14378,10 +14388,12 @@ def process_channel(url, country, out_dir, pause_s=15, limit=None, download=True
                 else:
                     plan[p['video']] = p
 
+    offered = {v for v, p in plan.items() if 'entries' in p}  # proposed by an earlier run: never held back again
     if deferred:  # the drives held back, now that everything else is done
-        kind = 'multi_city' if deferred is True else deferred
-        # the US step: drives within one city first there too
-        only, single_city = {v for v, p in plan.items() if p.get('deferred') == kind}, kind == 'us'
+        deferred = 'multi_city' if deferred is True else deferred
+        # drives within one city first in every pass but their own (freejazzvan's highway pass offered 9 drives
+        # through several towns; user, 2026-12-23)
+        only, single_city = {v for v, p in plan.items() if p.get('deferred') == deferred}, deferred != 'multi_city'
         for v in only:
             plan.pop(v)
     if os.path.exists(os.path.join(out_dir, CHANNEL_REJECTED)):  # "Reject the whole channel" on the review page
@@ -14586,8 +14598,10 @@ def process_channel(url, country, out_dir, pause_s=15, limit=None, download=True
                 continue
             # a highway-titled video waits too (user, 2026-11-22: wsl5090b analysed g4shf's "UK Motorways - M5 J21
             # Weston to J25 Yeovil" in the middle of its channel): held back, proposed by the 'highway' pass, the
-            # very last (after the US, multi-city and long passes; counted under "Refresh 4-5" on the status page)
-            if not reason and deferred != 'highway' and not light and (later := later_title(meta['title'])):
+            # last but the multi-city one (counted under "Refresh 4-5" on the status page), which holds nothing back:
+            # a video would go back and forth between the passes
+            if not reason and deferred not in ('highway', 'multi_city') and not light \
+                    and (later := later_title(meta['title'])):
                 plan[vid] = {'video': vid, 'title': meta['title'], 'deferred': 'highway',
                              'exclude': f"held back for later: the title says '{later}', likely highway or country "
                                         "driving (city drives first)"}
@@ -14597,7 +14611,7 @@ def process_channel(url, country, out_dir, pause_s=15, limit=None, download=True
             # a video over LONG_LATER_S waits for the very end, after every queue phase (user, 2026-10-20: "leave
             # long videos of more than 1h for later"): held back like multi_city, proposed by the 'long' pass
             # (not in the highway pass, which comes after the long one: a long highway drive would go back and forth)
-            if not reason and deferred not in ('long', 'highway') and not light \
+            if not reason and deferred not in ('long', 'highway', 'multi_city') and not light \
                     and (meta.get('duration') or 0) > LONG_LATER_S:
                 plan[vid] = {'video': vid, 'title': meta['title'], 'deferred': 'long',
                              'exclude': f"held back for later: {int(meta['duration']) // 60} min long (videos of an "
@@ -15401,6 +15415,14 @@ def process_channel(url, country, out_dir, pause_s=15, limit=None, download=True
             plan[p['video']] = {'video': p['video'], 'title': p['title'], 'deferred': 'us',
                                 'exclude': 'held back for later: proposed in the US (footage from outside the US '
                                            'first)'}
+            continue
+        # ... or through several localities, which neither its title nor its chapters said (multi_city): its analysis
+        # is kept for the multi_city pass. Not one an earlier run proposed: it may be in review (user, 2026-12-23)
+        towns = list(dict.fromkeys(e['locality'][0] for e in p.get('entries', []) if e.get('locality')))
+        if single_city and not light and p['video'] not in offered and undecided(p) and len(towns) > 1:
+            plan[p['video']] = {'video': p['video'], 'title': p['title'], 'deferred': 'multi_city',
+                                'exclude': f'held back for later: it drives through {", ".join(towns)} (drives '
+                                           'within one city first)'}
     # a batch of walks: its earlier videos that bob like one too (WALK_BATCH_BOB), unless the reviewer mostly
     # approves the batch (walks_approved)
     if (share := walk_share(plan, approved=False)) and not walks_approved(plan):
@@ -16016,12 +16038,12 @@ write all approved segments to the mapping">Approve all and apply</button>
     <button class="small" data-video="{{ p.video }}" data-entry="{{ loop.index0 }}" data-t="{{ ts.t }}"
             onclick="startAtSign(this)">Start {{ ts.locality }} here</button></div>
   {% endfor %}{% endif %}
-  {% set route = p.route or routes.get(p.video) %}
+  {% set route = routes.get(p.video) %}
   <div class="routeslot" data-video="{{ p.video }}">
   {% if route %}{% set times = {} %}{% for e in p.entries if e.locality %}{% set _ = times.setdefault(
        e.locality[0], []).extend(e.segments | rejectattr('decision', 'equalto', 'reject')) %}{% endfor %}
   <div class="routemap" data-route='{{ route | tojson }}' data-times='{{ times | tojson }}'
-       title="{{ 'the car route the localities were estimated from' if p.route else
+       title="{{ 'the car route the localities were estimated from' if route.car else
                  'the localities in the order the video passes them' }}"></div>{% endif %}</div>
   {% endif %}
   <table>
@@ -17161,23 +17183,45 @@ async function applyApproved(ask = true) {  // ask: Approve all asked already
   const open = rows.filter(r => !r.classList.contains('approve') && !r.classList.contains('reject')).length;
   if (ask && !confirm(`Write ${yes} approved segment(s) to the mapping file?` +
                       (open ? `\n${open} undecided segment(s) stay here for later.` : ''))) return;
+  await followApply(true);
+}
+// The Apply runs on in the page server and is asked how far it is: 73 segments take 2-4 min, and Cloudflare gives up
+// on an answer after 100 s, so the page said "No answer" though all were added (user, 2026-12-23). start: begin one,
+// else follow the one running, if any (the page was reloaded meanwhile)
+const APPLY_LOST_MS = 90000;  // no answer for this long (server restarted): give up; shorter gaps are waited out
+async function followApply(start) {
   const btn = document.getElementById('apply');
-  btn.disabled = true; btn.textContent = 'Applying…';
-  let res = null, out;
-  try {
-    res = await fetch('apply', { method: 'POST' });
-    out = await res.json();
-  } catch (e) {  // the answer got lost (server restarted, sleep): what was added is marked applied in the plan
-    out = { error: `No answer from the page server (${e.message}). Reload the page: segments already added ` +
-                   'show as applied, the others can be applied again.' };
+  const ask = async method => {
+    const res = await fetch('apply', { method, cache: 'no-store' });
+    return await res.json();
+  };
+  let out = null, lost = Date.now(), why = '';
+  if (start) { btn.disabled = true; btn.textContent = 'Applying…'; }
+  try { out = await ask(start ? 'POST' : 'GET'); } catch (e) { why = e.message; }
+  if (!start && !(out && out.running)) return;
+  btn.disabled = true;
+  while (!out || out.running) {
+    if (out) btn.textContent = `Applying… ${out.done} of ${out.total}`;
+    await new Promise(r => setTimeout(r, 1500));
+    const asked = Date.now();
+    try { out = await ask('GET'); lost = Date.now(); } catch (e) {
+      why = e.message;
+      if (asked - lost > APPLY_LOST_MS) {  // what was added is marked applied in the plan
+        out = { error: `No answer from the page server (${why}). Reload the page: segments already added ` +
+                       'show as applied, the others can be applied again.' };
+      }
+    }
   }
+  if (!out.error && !out.log) out.error = 'The page server was restarted. Reload the page: segments already added ' +
+                                          'show as applied, the others can be applied again.';
   document.getElementById('log').textContent = out.error || out.log.join('\\n');
   btn.disabled = false; btn.textContent = 'Apply approved segments to the mapping';
   // a segment not added keeps the log on screen: the reload hid why (Bridge of Walls, user, 2026-10-24)
   const missed = (out.log || []).filter(line => /not added|not set|changed on the page/.test(line));
   if (missed.length && !out.error) showProblems(missed);
-  if (res && res.ok && !out.error && !missed.length) setTimeout(() => location.reload(), 4000);
+  if (!out.error && !missed.length) setTimeout(() => location.reload(), 4000);
 }
+followApply(false);
 // what Apply could not add, alone in the list, each line a link to its segment, which is marked on the page; the
 // first is shown (user, 2026-10-25: a video without its locality was lost among the lines of the added ones)
 function showProblems(lines) {
@@ -17255,7 +17299,7 @@ async function refreshRoute(video) {
   el.className = 'routemap';
   el.dataset.route = JSON.stringify(out.route);
   el.dataset.times = JSON.stringify(out.times);
-  el.title = out.car ? 'the car route the localities were estimated from'
+  el.title = out.route.car ? 'the car route the localities were estimated from'
                      : 'the localities in the order the video passes them';
   slot.appendChild(el);
   drawRoute(el);
@@ -17386,6 +17430,23 @@ def towns_on_route(p, df):
         p['note'] = (f"{p.get('note') or ''}; no {', '.join(lost)} found near the drive's other towns: check it on "
                      'the map').lstrip('; ')
     return done
+
+
+def page_route(p, plan_dir, mapping):
+    """The review page's map of a video through several localities, as they are now, else None: its car route
+    ('car') with the stops still among them, or localities_route when it has none or a locality set by hand is not on
+    it. Never for one locality: WoXAVkcs0fc, "Driving in Courtenay City", kept its route to Comox after Comox was
+    taken off (user, 2026-12-23: "it should disappear since it's just one city now")."""
+    entries = [e for e in p.get('entries', []) if e.get('locality') and e['segments']]
+    if len({tuple(e['locality']) for e in entries}) < 2:
+        return None
+    route, names = p.get('route'), {e['locality'][0] for e in entries}
+    on_route = {name for _, _, name in route['stops']} if route else set()
+    if not route or any(not e.get('guessed') and e['locality'][0] not in on_route for e in entries):
+        return localities_route(p, plan_dir, mapping)
+    # (a town proposed under another name than its stop's, "counts as": every stop stays)
+    stops = [s for s in route['stops'] if s[2] in names] if names <= on_route else route['stops']
+    return {'path': route['path'], 'stops': stops, 'car': True}
 
 
 def localities_route(p, plan_dir, mapping):
@@ -17639,8 +17700,7 @@ def review(plan_path, port=None):
                                       applied=len(applied - (open_videos if not request.args.get('done') else set())),
                                       durations={v: video_duration(v) for v in open_videos},
                                       routes={p['video']: r for p in plan if p['video'] in open_videos
-                                              and not p.get('route')
-                                              and (r := localities_route(p, plan_dir, mapping))},
+                                              and (r := page_route(p, plan_dir, mapping))},
                                       likely=likely_videos(plan),
                                       signs={p['video']: s for p in plan if p['video'] in open_videos
                                              and (s := locality_signs(p))},
@@ -18014,13 +18074,13 @@ def review(plan_path, port=None):
         p = next((p for p in load() if p['video'] == request.args.get('video') and 'entries' in p), None)
         if p is None:
             return jsonify(route=None)
-        route = p.get('route') or localities_route(p, plan_dir, add_video.load_csv(add_video.FILE_PATH))
+        route = page_route(p, plan_dir, add_video.load_csv(add_video.FILE_PATH))
         times = {}
         for e in p['entries']:
             if e.get('locality'):
                 times.setdefault(e['locality'][0], []).extend(
                     s for s in e['segments'] if s.get('decision') != 'reject')
-        return jsonify(route=route, times=times, car=bool(p.get('route')))
+        return jsonify(route=route, times=times)
 
     @app.route('/locality', methods=['POST'])
     def set_locality():
@@ -18294,23 +18354,36 @@ def review(plan_path, port=None):
                             return True
         return False
 
-    @app.route('/apply', methods=['POST'])
+    # the Apply running or last run here, as /apply answers it: running, done of total segments, then log or error
+    apply_state = {'running': False}
+
+    @app.route('/apply', methods=['GET', 'POST'])
     def apply():
-        if not applying.acquire(blocking=False):
-            return jsonify(log=['an Apply is already running on this page: wait for it'],
-                           error='an Apply is already running on this page: wait for it'), 409
+        """POST starts an Apply in the background, or follows the one running (a second click, another tab); GET says
+        how far it is (followApply on the page)."""
+        if request.method == 'POST' and applying.acquire(blocking=False):
+            apply_state.clear()
+            apply_state.update(running=True, done=0, total=0)
+            threading.Thread(target=run_apply).start()  # (no daemon: the page's exit waits for it)
+        return jsonify(apply_state)
+
+    def run_apply():
         log = []
+        try:
+            apply_all(log)
+            result = {'log': log or ['nothing to add']}
+        except Exception as ex:  # an answer either way, or the page waits for ever
+            log.append(f'stopped: {ex}')
+            result = {'log': log, 'error': '\n'.join(log)}
+        apply_state.update(result, running=False)
+        applying.release()
+
+    def apply_all(log):
         # held to the end, so the hub stops this page only between Applies (apply_lock_path); it waits here only
         # while the hub is stopping the page
         with open(apply_lock_path(plan_path), 'w') as busy:
             fcntl.flock(busy, fcntl.LOCK_EX)
-            try:
-                _apply(load(), log)
-            except Exception as ex:  # an answer either way, or the page waits for ever
-                log.append(f'stopped: {ex}')
-                return jsonify(log=log, error='\n'.join(log)), 500
-            finally:
-                applying.release()
+            _apply(load(), log)
             # a group added and never used would keep its video on the page with nothing to decide (5f3r-Q3Wtrc);
             # and the rejections are done: off the page from now on, as the applied ones
             with plan_lock(plan_path):
@@ -18323,9 +18396,10 @@ def review(plan_path, port=None):
                                 if seg.get('decision') == 'reject':
                                     seg['done'] = True
                 save(plan)
-        return jsonify(log=log or ['nothing to add'])
 
     def _apply(plan, log):
+        apply_state['total'] = sum(s.get('decision') == 'approve' and not s.get('applied') for p in plan
+                                   for e in p.get('entries', []) if e.get('locality') for s in e['segments'])
         for p in plan:
             for e in p.get('entries', []):
                 if not e.get('locality'):
@@ -18336,6 +18410,7 @@ def review(plan_path, port=None):
                 for s in e['segments']:
                     if s.get('decision') != 'approve' or s.get('applied'):
                         continue
+                    apply_state['done'] += 1
                     try:
                         # where the route put this locality: a new locality is located there, not at a namesake
                         near = next(((lat, lon) for lat, lon, name in (p.get('route') or {}).get('stops', [])
