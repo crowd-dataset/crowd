@@ -21,7 +21,6 @@ import gzip
 import html
 import io
 import json
-import math
 import threading
 import time
 import re
@@ -1975,29 +1974,19 @@ def get_nearby_population(locality, lat, lon, km=10):
 
 
 def get_worldpop_population(lat, lon, km=3):
-    """People living within km of lat/lon by WorldPop's 2020 grid (its free stats service), for a locality no source
+    """People living within km of lat/lon by WorldPop's 2025 grid (its free API, no key), for a locality no source
     has a figure for and no GeoNames place is near (Chatoloma, Malawi: 37 km from the nearest). Within 3 km it
-    roughly matches known towns (Mponela 28,731 for 27,681, Nkhata Bay 14,486 for 14,274; for single towns 0.5-3.4
-    times). 0 when the service does not answer."""
-    n = 24
-    ring = [[lon + km / (111.32 * math.cos(math.radians(lat))) * math.cos(2 * math.pi * i / n),
-             lat + km / 110.57 * math.sin(2 * math.pi * i / n)] for i in range(n)]
-    polygon = {'type': 'Polygon', 'coordinates': [ring + ring[:1]]}
-    shape = {'type': 'FeatureCollection', 'features': [{'type': 'Feature', 'properties': {}, 'geometry': polygon}]}
-    params = {'dataset': 'wpgppop', 'year': 2020, 'geojson': json.dumps(shape), 'runasync': 'false'}
-    # a few tries: a refused or empty answer left Chiweta and Dong Le without a population (2026-10-16); 30 s each,
-    # as a slow WorldPop held a review page's Apply for over 6 minutes at 120 s (2026-10-24)
+    roughly matches known towns. 0 when the service does not answer. Its old address (v1/services/stats) answers
+    404 since late 2026, which left about 90 villages with population 0 (2026-12-23)."""
     for attempt in range(3):
         try:
-            r = requests.get('https://api.worldpop.org/v1/services/stats', timeout=30, params=params)
-            # its JSON comes between PHP "Deprecated" notices in HTML, so r.json() fails: 7 Shetland and Orkney
-            # villages went in with population 0 (2026-10-26)
-            text = r.text[r.text.find('{'):]
-            answer = json.JSONDecoder().raw_decode(text)[0] if text else {}
-            if (pop := int(round(answer.get('data', {}).get('total_population') or 0))):
-                return pop
-        except (RequestException, ValueError, AttributeError):
-            pass
+            answer = requests.post('https://api.worldpop.org/v3/catchment', timeout=30, json={
+                'points': [{'lat': float(lat), 'lon': float(lon)}], 'radii_km': [km], 'year': 2025})
+            if answer.status_code == 200:
+                return int(round(answer.json()['points'][0]['rings'][0]['cumulative'] or 0))
+            print(f'WorldPop: HTTP {answer.status_code}')  # an address that moved again must be seen
+        except (RequestException, ValueError, KeyError, IndexError, TypeError) as e:
+            print(f'WorldPop: {type(e).__name__}')
         if attempt < 2:
             time.sleep(5)
     return 0
