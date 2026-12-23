@@ -72,3 +72,73 @@ def test_videos_that_left_the_mapping_are_dropped_and_ids_are_not_reused(tmp_pat
     u.update(mapping(V1, V3), path, lambda v: info(v))
     df = rows(path)
     assert sorted(df["video"]) == [V1, V3] and df.set_index("video").loc[V3, "id"] == "3"
+
+
+class Answer:
+    def __init__(self, items, status_code=200):
+        self.items, self.status_code = items, status_code
+
+    def json(self):
+        return {"items": self.items}
+
+
+def item(video, **snippet):
+    return {"id": video, "statistics": {"viewCount": "7"},
+            "snippet": {"title": "t " + video, "publishedAt": "2026-01-02T03:00:00Z", "channelId": "UCx",
+                        "description": "d", **snippet}}
+
+
+def test_api_fields_and_a_removed_video():
+    got = u.fetch_api([V1, V2], "k", get=lambda *a, **k: Answer([item(V1)]))
+    assert got[V1]["title"] == "t " + V1 and got[V1]["views"] == 7 and got[V1]["channel"] == "UCx"
+    assert got[V1]["upload_date"] == "01012026"  # the day in US Pacific time
+    assert got[V2]["title"] == ""  # not in the answer: private or removed
+
+
+def test_api_takes_50_videos_a_call_and_leaves_out_a_failed_call():
+    asked = []
+
+    def get(url, params, timeout):
+        asked.append(params["id"].split(","))
+        return Answer([item(v) for v in asked[-1]], 200 if len(asked[-1]) == 50 else 403)
+
+    videos = [f"v{i:010d}" for i in range(60)]
+    got = u.fetch_api(videos, "k", get=get, wait=0)
+    assert [len(a) for a in asked] == [50, 10, 10, 10]  # the last call tried three times
+    assert set(got) == set(videos[:50])
+
+
+def test_videos_the_api_leaves_out_are_fetched_one_by_one(tmp_path):
+    path = str(tmp_path / "meta.csv")
+    u.update(mapping(V1), path, lambda v: info(v, title="", upload_date="", channel="", views=""))
+    single = []
+
+    def fetch(video):
+        single.append(video)
+        return info(video, title="single")
+
+    got = u.update(mapping(V1, V2, V3), path, fetch, lambda videos: {V1: info(V1, title="api"), V2: info(V2)})
+    assert got == (2, 1, 0) and single == [V3]
+    df = rows(path).set_index("video")
+    assert df.loc[V1, "title"] == "api" and df.loc[V2, "title"] == "t " + V2 and df.loc[V3, "title"] == "single"
+    assert list(df["id"]) == ["1", "2", "3"]
+
+
+def test_a_video_the_api_does_not_know_is_not_asked_again_in_the_run(tmp_path):
+    path = str(tmp_path / "meta.csv")
+
+    def fetch(video):
+        raise AssertionError("pytubefix asked for a removed video")
+
+    gone = {"video": V1, **u.EMPTY}
+    assert u.update(mapping(V1), path, fetch, lambda videos: {V1: dict(gone)}) == (1, 0, 0)
+    assert u.update(mapping(V1), path, fetch, lambda videos: {V1: dict(gone)}) == (0, 0, 1)
+
+
+def test_chapters_of_a_description():
+    text = "Hello\n0:00 Start\n1:30 - Bridge\n1:02:03 End\nmore at 5:00"
+    assert u.chapters_of(text) == [{"title": "Start", "timestamp": "0:00:00"},
+                                   {"title": "Bridge", "timestamp": "0:01:30"},
+                                   {"title": "End", "timestamp": "1:02:03"}]
+    assert u.chapters_of("0:00 a\n1:00 b") == [] and u.chapters_of("1:00 a\n2:00 b\n3:00 c") == []
+    assert u.chapters_of("") == [] and u.chapters_of(None) == []
