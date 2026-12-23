@@ -10249,7 +10249,15 @@ FROM_TO = (  # "Driving to B from A", its start A found first (group 1, in the l
            # ... not in a country nor "In The Rain To The Gas Station"
            re.compile(r"\b(?i:driv(?:e|ing)|cycl(?:e|ing)|bik(?:e|ing))\s+(?i:in)\s+(?!(?i:the\s|(?:"
                       + _COUNTRY_NAMES + r")\b))(" + _NAME_PLAIN + r")\s+(?i:to)\s+(?!(?i:the)\s)(" + _NAME_PLAIN
-                      + r")(?=\s*(?:\s[-–—|]\s|\||$))"))
+                      + r")(?=\s*(?:\s[-–—|]\s|\||$))"),
+           # ... or "on" the road it takes: "Vancouver to Whistler BC Canada on the Sea to Sky Highway. Passing by
+           # Squamish Town." (2NMAWWdYNCo, freejazzvan; user, 2026-12-23: "drive between 2 towns", proposed as
+           # Squamish all through); not "Driving to Cranbrook on ...", "You HAVE to Stop Here on Route 66"
+           re.compile(r"^(?!(?i:\w+ing|you|what[’']s|how|where|when|why|rainy|welcome|back|return|road|trip|ride)\b)"
+                      r"(" + _NAME_PLAIN + r")\s+[Tt]o\s+(" + _NAME_PLAIN + r")\s+[Oo]n\s+(?:[Tt]he\s+)?"
+                      r"(?:[A-Z][\w'’-]*\s+(?:to\s+)?){0,4}"
+                      r"(?:(?i:highway|hwy|route|parkway|motorway|freeway|interstate|autobahn)|"
+                      r"(?:I|US|SR|A|M|N|E|DN)[- ]?\d{1,3})\b"))
 MAJOR_TOWN_KM = 10    # a small place counts for the nearest bigger one this close
 SMALL_POP = 3000      # places of fewer inhabitants (and townships) count for a bigger one nearby
 MAX_KMH = 120         # no drive in a video covers more than this many km an hour as the crow flies
@@ -11154,6 +11162,16 @@ ARROW = re.compile(r'\s*(?:→|->|⇒)\s*')
 DASHCAM_LEAD = re.compile(r'^\W*dash ?cam(?:\s+(?:beelden|video|footage))?\s+(?:nabij\s+)?', re.I)
 
 
+# a title opening with a town in its state, province or country, to another town: "Jasper Town in Alberta Canada to
+# Hinton Town - Spectacular Scenic Drive on Highway 16." (3HDS8W5n2Co, freejazzvan; user, 2026-12-23: "drive between 2
+# towns in title", proposed as Hinton's last 27 s), "Castlegar City in British Columbia to Salmo BC Canada. Smooth ..."
+# (reviewed as both); not "Driving in Alberta to ...", "Life in ..."
+TOWN_IN_REGION = re.compile(
+    r"^[^\w]*(?!(?i:\w+ing|life|day|night|drives?|walks?|rides?|trips?|tours?|roads?|summer|winter|autumn)\b)"
+    rf"(?P<a>{_NAME_PLAIN}),?\s+[Ii]n\s+(?P<region>(?i:{_STATE_NAMES}|{_COUNTRY_NAMES}))"
+    rf"(?:,?\s+(?i:{_COUNTRY_NAMES}))?\s+[Tt]o\s+(?P<b>{_NAME_PLAIN})(?=\s*(?:\s[-–—|]\s|\||\(|[.,!]|$))")
+
+
 def drive_title(title, description, channel=None):
     """What names a drive "from A to B": the title, else the first of the description's first DRIVE_LINES lines that
     does ("Location: Minokamo to Yaotsu,Gifu,Japan" under "Drive in Japan | Rain Sounds Therapy", qBRUPhoFeTQ;
@@ -11174,6 +11192,8 @@ def drive_title(title, description, channel=None):
         return f'from {ends[0]} to {ends[1]}'
     if any(r.search(english_states(title)) for r in FROM_TO):
         return title
+    if m := TOWN_IN_REGION.match(title):
+        return f'from {m["a"]} to {m["b"]}, {m["region"]}'
     # ... with its emoji and flags taken out: "🚗 TĂLMACIU to CISNĂDIOARA 🇷🇴 | Rural Transylvania" (fw3zM-XDdkM; user,
     # 2026-10-23: a drive between two towns, proposed as Tălmaciu all through)
     # ... whose ends are names, not words the bars now part ("Most Difficult Cities To Drive 🚗 In America")
@@ -11955,6 +11975,10 @@ def split_route(p, df, home=None, sig_path=None):
         province = next((x.name for x in _subdivisions(h[2]) or [] if x.code == h[3]), None)
         if province and _name_key(province) != _name_key(h[0] or ''):
             timing = [x for x in signs if _name_key(x[1][0]) != _name_key(province)]
+    # when the description says a town of the route is reached outweighs its signs
+    shares, said = stated_towns(p.get('drive_times'), shares, route or {}, df, t0, t1)
+    if said:
+        timing = sorted([x for x in timing if all(x[1] != y[1] for y in said)] + said, key=lambda x: x[0])
     when = sign_clock(timing, (route or {}).get('path'), df, t0, t1, marks, (route or {}).get('clock'))
     # a road sign welcoming the drive to a town on the way is where that town starts (OkEXG95VyKk: "Welcome to
     # the City of New Haven" at 97:15; user, 2026-10-18), when the towns stay in the order of the route
@@ -12063,6 +12087,54 @@ def sign_towns(sig_path, towns, df, path, key='signs'):
                 keep += run
             run = [x]
     return sorted((int(t), loc, w) for t, loc, w in keep)
+
+
+# when a description says the drive gets to a town: "We reach Squamish town at 36:13. Our destination of the town of
+# Whistler is at 1:08:35." (2NMAWWdYNCo; user, 2026-12-23: by driving time alone Squamish's streets were Britannia
+# Beach's)
+_STATED_TOWN = r"(?:(?:the\s+)?(?:town|city|village)\s+of\s+)?(" + _NAME_PLAIN + r")(?:\s+(?:town|city|village))?"
+_STATED_AT = r"\s+at\s+(?:around\s+|about\s+)?(\d{1,2}:\d{2}(?::\d{2})?)\b"
+STATED_TIME = re.compile(r"\b(?:(?:reach|enter|arrive\s+(?:in|at)|get\s+to)\s+" + _STATED_TOWN + _STATED_AT
+                         + r"|destination\s+of\s+" + _STATED_TOWN + r"\s+is" + _STATED_AT + ")")
+
+
+def stated_times(description):
+    """[[second, name]] of the places a description says the drive reaches, and when (STATED_TIME)."""
+    out = []
+    for m in STATED_TIME.finditer(description or ''):
+        t = 0
+        for x in (m[2] or m[4]).split(':'):
+            t = 60 * t + int(x)
+        out.append([t, m[1] or m[3]])
+    return out
+
+
+def stated_towns(times, shares, route, df, t0, t1):
+    """(shares, signs): the towns of times (stated_times) as signs [(second, locality, True)], and shares with those
+    the route only passes by (Squamish, beside its highway): from the point nearest to them to the next town."""
+    out, signs = list(shares), []
+    p, d, km = _route_km(route)
+    for t, name in times or []:
+        if not t0 < t < t1:
+            continue
+        loc = next((list(x) for _, _, x in shares if x and _name_key(x[0]) == _name_key(name)), None)
+        if not loc and len(p) >= 2:
+            near = []
+            for r in df[df['locality'] == name].itertuples():
+                town = [r.locality, None if pd.isna(r.state) else r.state, r.country]
+                off = [_km(float(r.lat), float(r.lon), *x) for x in p]
+                near.append((min(off), int(np.argmin(off)), town))
+            if near and min(near)[0] <= ANCHOR_OFF_KM:
+                _, i, town = min(near)
+                f = float(next((x for x in np.linspace(0, 1, 1001) if km(x) >= d[i]), 1.0))
+                if 0 < f < 1:
+                    end = next((a for a, _, x in out if x and a > f), 1.0)
+                    out = [(a, min(b, f), x) for a, b, x in out if a < f] + [(f, end, town)] + \
+                        [x for x in out if x[0] >= end]
+                    loc = town
+        if loc:
+            signs.append((t, loc, True))
+    return out, signs
 
 
 def chapter_marks(chapters, path):
@@ -14767,6 +14839,7 @@ def process_channel(url, country, out_dir, pause_s=15, limit=None, download=True
             # the stops of the route the description links, and the chapters: where the drive is when (ui_HRUu8IY0)
             **({'drive_points': [list(x) for x in pts]} if (pts := maps_points(meta.get('description')))
                and any(r.search(english_states(dt)) for r in FROM_TO) else {}),
+            **({'drive_times': said} if (said := stated_times(meta.get('description'))) else {}),
             **({'drive_chapters': [list(x) for x in chs]} if (chs := video_chapters(meta))
                and (any(r.search(english_states(dt)) for r in FROM_TO) or chapter_legs(chs)) else {}),
             'entries': [{'locality': locality, 'guessed': locality is not None, 'segments': segments}],
