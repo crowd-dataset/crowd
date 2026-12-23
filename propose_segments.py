@@ -7486,6 +7486,33 @@ def names_own_state(title, loc):
     return any(re.search(rf'(?<!\w){re.escape(n)}(?!\w)', title or '', re.IGNORECASE) for n in names)
 
 
+TAG_FAR_KM, REGION_FAR_KM = 100, 1000
+
+
+def tagged_elsewhere(meta, place, df):
+    """Whether the location the uploader set on YouTube is not at this place of the mapping: "Narrawong To the city of
+    Portland Victoria", tagged at Portland in Australia, is not in Portland, Oregon (Lik-3EWP0Mk; user, 2026-12-23:
+    "wrongly linked to US"). A country's tag, whose point is its middle, goes by the country; one named like a region
+    ("Rio de Janeiro", "Portland" of Jamaica) may be that region's middle. Of the 18 big cities so proposed over 100 km
+    from the tag 10 were corrected in the review, 6 rejected and 1 approved (in the tag's country, which stays)."""
+    name, point = (meta or {}).get('location'), (meta or {}).get('location_point')
+    if not place or not (name or point):
+        return False
+    if (said := tag_country(meta)):
+        return said != place[2]
+    row = add_video.get_existing_locality_row(df, *place)[1]
+    return bool(point) and row is not None and _km(point[0], point[1], float(row['lat']), float(row['lon'])) > (
+        TAG_FAR_KM if _region_key(name) is None else REGION_FAR_KM)
+
+
+def namesake_home(place, country, df):
+    """Whether that country has a mapping locality of the place's name: "To Broome from Derby" of an Australian channel
+    is no Derby in England (lRu9B11DaZ4; user, 2026-12-23). Of 7 reviewed or open big cities so proposed abroad 6 were
+    wrong; the 7th, "Rome Sunday Morning Drive", heads its title and stays by title_city."""
+    return bool(place) and place[2] != country and _name_key(place[0]) in {
+        _name_key(x) for x in df.loc[df['country'] == country, 'locality']}
+
+
 def title_city(title, loc, df):
     """loc, or the big city the title names when loc is none or a far smaller namesake in another state than the
     title names: a channel listed in the United States drives abroad too ("Seoul 7AM Skyline Sunrise" is no Sunrise,
@@ -14884,7 +14911,13 @@ def process_channel(url, country, out_dir, pause_s=15, limit=None, download=True
                 pop = pd.to_numeric(df['population_locality'], errors='coerce').fillna(0)
                 guess = (_title_locality(meta['title'], df[pop >= BIG_CITY_ANYWHERE])
                          or _title_locality(meta['title'], df[pop >= BIG_CITY_NAMED], exact_case=True))
+                # (not where the video's own location is not, which places it later (youtube_location), nor a
+                # namesake of a town of the batch's country)
+                if tagged_elsewhere(meta, guess, df) or namesake_home(guess, country, df):
+                    guess = None
         locality = title_city(meta['title'], guess, df)
+        if not guess and tagged_elsewhere(meta, locality, df):
+            locality = None
         locality = (colon_town(meta['title'], country, df) or far_district(meta['title'], locality, df)
                     or new_york_town(meta['title'], locality, df) or town_before(meta['title'], locality, df)
                     or locality)
