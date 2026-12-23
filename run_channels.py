@@ -314,7 +314,8 @@ def on_hotspot():
 
 
 # drives within one city first, on every machine (user, 2026-10-13): the others are held back in the plans and
-# proposed after everything else (deferred_todo)
+# proposed after everything else (deferred_todo), also after the videos over an hour and the highway drives, whose
+# passes hold back such drives too (user, 2026-12-23: "postpone drives between multiple cities till later")
 SINGLE_CITY_FIRST = True
 # footage from outside the US first (user, 2026-10-16): the sheet's and the refresh queue's channels in other
 # countries, then theirs in the US (a US channel started here waits, its videos are not dropped), then the
@@ -542,7 +543,7 @@ def deferred_todo(state, args, kind='multi_city'):
     """[(None, state key, url, country, False)] of the channels here whose plans hold drives through several
     localities held back by SINGLE_CITY_FIRST: the very last work, after the sheet and the refresh queue; with kind
     'us', those holding videos in the US of a channel elsewhere (US_LATER), done in the US step; 'long', videos
-    over an hour; 'highway', likely highway or country drives, the very last. Not on the
+    over an hour; 'highway', likely highway or country drives, the last but those. Not on the
     reviewing machine (--no-new), which has every machine's plans."""
     if args.no_new:
         return []
@@ -570,13 +571,14 @@ FINISH_FIRST = 'finish_first'  # a file in a channel's folder: finish this chann
 
 def finish_first(state, args):
     """deferred_todo of the channels whose folder holds FINISH_FIRST and whose own pass is done: their held-back
-    drives (US, several localities, over an hour, highway) before any other channel, so the channel ends (user,
-    2026-12-21: "make sure analysis of this channel is finished", freejazzvan with 545 held back on lin4080). A file,
+    drives (US, over an hour, highway) before any other channel, so the channel ends (user, 2026-12-21: "make sure
+    analysis of this channel is finished", freejazzvan with 545 held back on lin4080), but for those through several
+    localities, which wait for every other channel's (user, 2026-12-23: "including Free Jazz"). A file,
     not a channels.json field: a running worker writes its own copy of an entry back after each batch."""
     urls = {c.get('url') or k.removeprefix('refresh:') for k, c in state.items()
             if not k.startswith('deferred:') and c.get('status') != 'processing' and c.get('name')
             and os.path.exists(os.path.join(ROOT, c['name'], FINISH_FIRST))}
-    return [t for kind in ['us', 'multi_city', 'long', 'highway'] if urls
+    return [t for kind in ['us', 'long', 'highway'] if urls
             for t in deferred_todo(state, args, kind) if t[2] in urls]
 
 
@@ -767,10 +769,11 @@ def main():
         todo = going(finish_first(state, args)) or going(refresh_todo(state, args, only=args.first_phases)) \
             or [t for t in todo if not in_us(t)] or [t for t in queue if not in_us(t)] \
             or [t for t in todo if in_us(t)] or [t for t in queue if in_us(t)] \
-            or (US_LATER and going(deferred_todo(state, args, 'us'))) or going(deferred_todo(state, args)) \
+            or (US_LATER and going(deferred_todo(state, args, 'us'))) \
             or going(deferred_todo(state, args, 'long')) \
-            or going(deferred_todo(state, args, 'highway'))  # highway and country drives the very last (user,
-        # 2026-11-22), after the videos over an hour (LONG_LATER_S)
+            or going(deferred_todo(state, args, 'highway')) \
+            or going(deferred_todo(state, args))  # through several localities the very last (user, 2026-12-23), after
+        # the highway and country drives (2026-11-22) and the videos over an hour (LONG_LATER_S)
         if not todo:
             log('no channel left to process; waiting for reviews and the sheet')
             time.sleep(IDLE_WAIT_S)
