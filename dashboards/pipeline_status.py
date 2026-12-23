@@ -29,6 +29,7 @@ import sync_workers as sw  # noqa: E402
 import coords_review  # noqa: E402
 import short_videos  # noqa: E402
 import speed_review  # noqa: E402
+import walk_review  # noqa: E402
 from globe import globe_data  # noqa: E402
 
 PORT, REFRESH_S, TAIL = 8771, 120, 600
@@ -437,6 +438,7 @@ def collect():
         at=time.time(), workers=workers, downloads=dl, inventory=inv, cookies=cookies_needed(workers, dl),
         short_open=sum(not c.get('decision') for c in short_videos.load()['cases']),
         coords=coords_summary(), speed=speed_review.view(speed_review.OPEN, 1)['counts'],
+        walks=walk_review.view(walk_review.OPEN, 1)['counts'],
         batches=sorted(batches, key=lambda b: -b['waiting']),
         sheet_todo=len(todo), queue=len(queue), left=left, pace=pace,
         queue_phases=sorted(collections.Counter(q.get('phase') for q in queue).items(), key=lambda x: str(x[0])),
@@ -692,6 +694,9 @@ function goPort(p) {
 {% if s.speed and s.speed.values()|sum %}<h2>Sped-up videos</h2><div class="card">
  <div class="row"><a href="speed"><b>{{ s.speed.open }}</b> videos to check</a> · {{ s.speed.sped }} marked sped up,
   {{ s.speed.part }} partly, {{ s.speed.real }} real time</div></div>{% endif %}
+{% if s.walks and s.walks.values()|sum %}<h2>Walks</h2><div class="card">
+ <div class="row"><a href="walks"><b>{{ s.walks.open }}</b> videos to check</a> · {{ s.walks.walk }} marked as walks,
+ {{ s.walks.part }} partly, {{ s.walks.drive }} no walk</div></div>{% endif %}
 {% if s.batches %}<h2>Batches waiting for review</h2><div class="card"><table>
 <tr><th>channel</th><th>fetched on</th><th class="n">to review</th><th class="n">proposed</th></tr>
 {% for b in s.batches %}<tr><td>{{ b.name }}</td><td class="muted">{{ b.host }}</td>
@@ -853,6 +858,33 @@ def speed_decide():
     d = request.get_json(force=True)
     try:
         n = speed_review.decide(map(str, d.get('videos') or []), d.get('decision'), d.get('note'))
+    except (ValueError, TypeError):
+        return 'unknown decision', 400
+    return (jsonify(ok=True, saved=n), 200) if n else ('unknown video', 404)
+
+
+@app.route('/walks')
+def walks_page():
+    """The walking check's queue: videos that may be filmed on foot, to mark one by one (dashboards/walk_review.py)."""
+    v = walk_review.view(request.args.get('show'), request.args.get('page', 1, type=int))
+    return render_template_string(walk_review.PAGE, v=v, t=speed_review.t, decisions=walk_review.DECISIONS,
+                                  theme=PAGE[PAGE.index('<script>'):PAGE.index('</script>') + 9],
+                                  hm=lambda t: time.strftime('%d %b %H:%M', time.localtime(t)))
+
+
+@app.route('/walks/sheet/<name>')
+def walks_sheet(name):
+    path = os.path.abspath(os.path.join(walk_review.SHEETS, name))
+    if not walk_review.valid_sheet(name) or not os.path.exists(path):
+        return 'no such sheet', 404
+    return send_file(path, conditional=True, max_age=86400)
+
+
+@app.route('/walks/decide', methods=['POST'])
+def walks_decide():
+    d = request.get_json(force=True)
+    try:
+        n = walk_review.decide(map(str, d.get('videos') or []), d.get('decision'), d.get('note'))
     except (ValueError, TypeError):
         return 'unknown decision', 400
     return (jsonify(ok=True, saved=n), 200) if n else ('unknown video', 404)
