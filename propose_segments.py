@@ -15795,6 +15795,13 @@ def marks_reject(plan, key):
     return marked if len(marked) >= MARKED_REJECT and len(marked) >= approved else []
 
 
+def batch_channels(plan):
+    """The channel ids of a batch's videos, the most frequent first. An ordinary batch is one channel; one put
+    together from searches (rare-africa, cities-americas) has many: the review page then names each video's channel
+    and nothing on it is about "the channel" (user, 2026-12-24: "the name of the channel on top is confusing")."""
+    return [c for c, _ in Counter(p['channel_id'] for p in plan if p.get('channel_id')).most_common()]
+
+
 def mark_counts(plan):
     """For the review page's header, per REVIEW_MARKS key: (its words, videos marked in review, videos the analysis
     noted)."""
@@ -15958,7 +15965,7 @@ def locality_signs(p):
 REVIEW_HTML = """<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>{% if channel %}{{ channel.name }} · {% endif %}Review proposals</title>
+<title>{% if mixed %}{{ mixed.name }} · {% elif channel %}{{ channel.name }} · {% endif %}Review proposals</title>
 <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22>
 <text y=%22.9em%22 font-size=%2290%22>🚕</text></svg>">
 <style>
@@ -16168,10 +16175,15 @@ background:#fff;color:#222;font-size:13px;cursor:pointer}
     <script>// the hub: port 8770 on the TU/e network; through the tunnel this page is the hub's /b/PORT/
     document.getElementById('to-hub').href = location.pathname.startsWith('/b/') ? '/'
       : `${location.protocol}//${location.hostname}:8770/`;</script>
-    {% if channel %}🚕 <a href="{{ channel.url }}" target="_blank" rel="noopener">
-      {{- channel.name }}</a>
-      <span class="markcount" title="videos marked in review (sped up or with ghosts reject the channel only when
-        no fewer are approved; walks and slowed down never) / videos the analysis noted as possibly so">
+    {% if mixed %}🚕 {{ mixed.name }}
+      <span class="markcount" title="a batch from searches, not of one channel: each video names its own">videos of
+        {{ mixed.channels }} channels</span>
+    {% elif channel %}🚕 <a href="{{ channel.url }}" target="_blank" rel="noopener">
+      {{- channel.name }}</a>{% endif %}
+    {% if mixed or channel %}
+      <span class="markcount" title="videos marked in review{% if not mixed %} (sped up or with ghosts reject the
+        channel only when no fewer are approved; walks and slowed down never){% endif %} / videos the analysis noted
+        as possibly so">
         {% for key, (head, marked, noted) in mark_counts.items() %}{{ head }} {{ marked }} marked,
         {{ noted }} noted{{ ' · ' if not loop.last }}{% endfor %}</span>{% endif %}</div>
     {% if channel_places %}<div class="chplaces" title="the localities of this channel's videos in the mapping, by
@@ -16206,8 +16218,8 @@ background:#fff;color:#222;font-size:13px;cursor:pointer}
     <button id="approve-all" onclick="approveAll()"
             title="approve every undecided segment of the videos shown (not those still missing a locality), then
 write all approved segments to the mapping">Approve all and apply</button>
-    <button id="reject-channel" onclick="rejectChannel()" title="reject every undecided segment and stop the channel"
-            >Reject the whole channel</button>
+    {% if not mixed %}<button id="reject-channel" onclick="rejectChannel()"
+            title="reject every undecided segment and stop the channel">Reject the whole channel</button>{% endif %}
     <div id="log"></div>
   </div>
 </header>
@@ -16218,6 +16230,9 @@ write all approved segments to the mapping">Approve all and apply</button>
   <a href="https://www.youtube.com/watch?v={{ p.video }}" target="_blank">{{ p.video }}</a>
   {% if p.upload_date and (p.upload_date | string).isdigit() %}{% set u = '%08d' % (p.upload_date | int) %}
   <span class="uploaded" title="upload date (day, month, year)">· uploaded {{ u[:2] }}.{{ u[2:4] }}.{{ u[4:] }}</span>
+  {% endif %}
+  {% if p.video in video_channels %}{% set c = video_channels[p.video] %}
+  <span class="uploaded">· channel <a href="{{ c.url }}" target="_blank" rel="noopener">{{ c.name }}</a></span>
   {% endif %}
   <label class="vehicle">Vehicle (whole video):
     <select autocomplete="off" onchange="setVehicle('{{ p.video }}', this)">
@@ -17723,23 +17738,28 @@ def review(plan_path, port=None):
     local_dir = os.path.join(plan_dir, LOCAL_VIDEOS)
     fetching = {}  # video: its download's thread, then why it failed ('' when done)
 
+    def channel_links(ids):
+        """{id: {name, url}} of YouTube channels, shown above the clock (user, 2026-10-13) or, in a batch of many
+        channels, at each video: their titles from the YouTube Data API, asked once per page server."""
+        new = [c for c in dict.fromkeys(ids) if c not in channel_cache]
+        for some in (new[i:i + 50] for i in range(0, len(new), 50)):  # the API takes 50 at once
+            try:
+                found = {x['id']: x['snippet'] for x in _api('channels', part='snippet', id=','.join(some),
+                                                             maxResults=50).get('items', [])}
+            except (RuntimeError, KeyError, requests.RequestException):
+                continue  # asked again at the next load
+            for c in some:
+                snippet = found.get(c, {})
+                channel_cache[c] = {'name': snippet.get('title') or c, 'url': 'https://www.youtube.com/'
+                                    + (snippet.get('customUrl') or f'channel/{c}')}
+        return {c: channel_cache.get(c) or {'name': c, 'url': f'https://www.youtube.com/channel/{c}'} for c in ids}
+
     def channel_link(plan):
-        """{name, url} of the batch's YouTube channel, shown above the clock (user, 2026-10-13): its title from the
-        YouTube Data API, once per page server, else the folder's name."""
-        if not channel_cache:
-            cid = next((p['channel_id'] for p in plan if p.get('channel_id')), None)
-            name = os.path.basename(plan_dir)
-            if cid:
-                try:
-                    items = _api('channels', part='snippet', id=cid).get('items', [])
-                    snippet = items[0]['snippet'] if items else {}
-                    name = snippet.get('title') or name
-                    handle = snippet.get('customUrl')
-                    url = f'https://www.youtube.com/{handle}' if handle else f'https://www.youtube.com/channel/{cid}'
-                except (RuntimeError, KeyError, IndexError, requests.RequestException):
-                    url = f'https://www.youtube.com/channel/{cid}'
-                channel_cache.update(name=name, url=url)
-        return channel_cache or None
+        """{name, url} of the batch's YouTube channel, named after the folder while YouTube does not say."""
+        if not (ids := batch_channels(plan)):
+            return None
+        link = channel_links(ids[:1])[ids[0]]
+        return {**link, 'name': os.path.basename(plan_dir)} if link['name'] == ids[0] else link
 
     def load():
         if not os.path.exists(plan_path):  # a channel run that has not finished its first video yet
@@ -17885,14 +17905,20 @@ def review(plan_path, port=None):
                          for p in plan if p['video'] in open_videos}
         local_ready = sorted(f[:-4] for f in os.listdir(local_dir) if f.endswith('.mp4')
                              and not f.endswith(('.dl.mp4', LOCAL_KEPT))) if os.path.isdir(local_dir) else []
+        channels = batch_channels(plan)
+        mixed = {'name': os.path.basename(plan_dir), 'channels': len(channels)} if len(channels) > 1 else None
+        own = {p['video']: p['channel_id'] for p in plan
+               if mixed and p['video'] in open_videos and p.get('channel_id')}
+        links = channel_links(sorted(set(own.values())))
+        video_channels = {v: links[c] for v, c in own.items()}
         return render_template_string(REVIEW_HTML, plan=sorted(plan, key=lambda p: p['video'] in again),
                                       open_videos=open_videos, approved_hidden=approved_hidden,
                                       locating=len(locating), again=again & set(waiting), again_why=again_why,
                                       local_ready=local_ready,
-                                      channel=channel_link(plan), mark_counts=mark_counts(plan),
+                                      channel=None if mixed else channel_link(plan), mark_counts=mark_counts(plan),
+                                      mixed=mixed, video_channels=video_channels,
                                       channel_places=channel_places(
-                                          Counter(p.get('channel_id') for p in plan if p.get('channel_id'))
-                                          .most_common(1)[0][0] if any(p.get('channel_id') for p in plan) else None,
+                                          channels[0] if channels and not mixed else None,
                                           add_video._mtime_ns(add_video.FILE_PATH)),
                                       video_country=video_country,
                                       state_countries=sorted(c for c, has in mapping.groupby('country')['state']
@@ -18354,6 +18380,8 @@ def review(plan_path, port=None):
         """Reject every undecided segment of the batch and mark the channel rejected: the fetcher stops it (here,
         or on a worker after the hourly sync) and the sheet says Rejected."""
         plan = load()
+        if len(batch_channels(plan)) > 1:  # a page loaded before the button went from such batches
+            return jsonify(error='This batch has videos of many channels: reject them one by one.'), 400
         n = reject_undecided(plan)
         save(plan)
         with open(os.path.join(plan_dir, CHANNEL_REJECTED), 'w') as f:
@@ -18394,7 +18422,7 @@ def review(plan_path, port=None):
         log_label(p, d['what'], on, os.path.basename(plan_dir), d.get('position'))
         n = sum(bool(q.get(d['what'])) for q in plan)
         return jsonify(ok=True, on=on, marked=n, rejects_channel=on and d['what'] in CHANNEL_MARKS
-                       and bool(marks_reject(plan, d['what'])))
+                       and len(batch_channels(plan)) < 2 and bool(marks_reject(plan, d['what'])))
 
     @app.route('/vehicle', methods=['POST'])
     def vehicle():
