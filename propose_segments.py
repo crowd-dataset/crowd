@@ -3907,7 +3907,10 @@ GPS_PROBE_S = (10, 45, 90, 150, 210, 270)
 GPS_EVERY_S = 30            # then one frame this often
 # "N40.12345 W75.12345", "40.12345N 75.12345W", "40.123456, -75.123456" as dashcams print them
 GPS_HEMI = re.compile(r'([NS])\s*(\d{1,2}[.,]\d{3,})\D{0,4}?([EW])\s*(\d{1,3}[.,]\d{3,})'
-                      r'|(\d{1,2}[.,]\d{3,})\s*°?\s*([NS])\W{0,4}(\d{1,3}[.,]\d{3,})\s*°?\s*([EW])')
+                      # (no number after an E or W, no letter a word starts with: "E22.808036 N37.571814" before the
+                      # channel's name WINDLESS was 22.8 N, 37.6 W, q_UnGMtGKMs in the Red Sea; user, 2026-12-24)
+                      r'|(?<![\d.EW£])(?<![EW£]\s)(\d{1,2}[.,]\d{3,})\s*°?\s*([NS])\W{0,4}(\d{1,3}[.,]\d{3,})'
+                      r'\s*°?\s*([EW])(?![A-Za-z])')
 # ... and in degrees, minutes and seconds (Car_fx9kn's MiVue: "N 24°22'25.2" E 120°35'20.4"", OCR losing the
 # minutes mark at times: "N 24°2240.2""; user, 2026-10-20), minutes under 10 printed as one digit and the mark read
 # as "*" too: maxdailydrive's MiVue "N52°5'3.00"" read as "N52*5*3,00"" (1e3yQC3x8rU, The Hague to Zoetermeer, had
@@ -3929,7 +3932,7 @@ GPS_DM = re.compile(rf"(?<![\d.]){_DM}\W{{0,4}}?{_DM}")
 GPS_LABELLED = re.compile(r'(?i)(?<![a-z])[li1|]at(?:itude)?\b\W{0,3}(-?\d{1,2}[.,]\d{3,})[\s\S]{0,40}?'
                           r'(?<![a-z])(?:[li1|]on|[li1|]ng|[li1|]ong|[li1|]ongitude)\b\W{0,3}(-?\d{1,3}[.,]\d{3,})')
 # ... and longitude first: "2025-11-07 18:09:50 / W71.6076,N10.64399" (0LGFvfuUhjw, Maracaibo; user, 2026-10-23)
-GPS_LON_FIRST = re.compile(r'(?<![A-Za-z])([EW])\s*(\d{1,3}[.,]\d{3,})\s*[,;/]?\s*([NS])\s*(\d{1,2}[.,]\d{3,})')
+GPS_LON_FIRST = re.compile(r'(?<![A-Za-z])([EW£])\s*(\d{1,3}[.,]\d{3,})\s*[,;/]?\s*([NS])\s*(\d{1,2}[.,]\d{3,})')
 # on one line: OCR's lines are read apart (a corner strip's "1.6482" after the frame's "10.6686" made 342 of
 # Maracaibo's segments Ghana's, 2026-10-23)
 GPS_SIGNED = re.compile(r'(?<![\d.])(-?\d{1,2}\.\d{4,})(?:[ \t]*[,;]?[ \t]+|[ \t]*(?=-))'
@@ -5402,17 +5405,22 @@ GPS_REACH_KM = 300  # a track this far from every locality the batch may be in h
 def gps_fit(track, df):
     """The track with its signs as they must be: OCR drops a minus sign or a hemisphere letter (passeios_no_rio_com
     _uber's Rio read 22.87, 43.25 for -22.87, -43.25: no town on the way, the drives left out; user, 2026-10-20).
-    Read as printed when that is within GPS_REACH_KM of a locality of df, else the first sign flip that is; None
-    when none is."""
+    Read as printed when that is within GPS_REACH_KM of a locality of df, else the first sign flip that is, else with
+    the two swapped (a longitude first read as the latitude: q_UnGMtGKMs's Nafplion as 22.81, -37.57, on its map in
+    the Red Sea; user, 2026-12-24); None when none is."""
     if not track or not len(df):
         return track or None
     lat0, lon0 = float(np.median([x[1] for x in track])), float(np.median([x[2] for x in track]))
     lats, lons = df['lat'].astype(float).values, df['lon'].astype(float).values
-    for a, b in ((1, 1), (-1, 1), (1, -1), (-1, -1)):
-        km = 6371 * np.hypot(np.radians(lats - a * lat0),
-                             np.radians(lons - b * lon0) * np.cos(np.radians(a * lat0)))
-        if np.nanmin(km) <= GPS_REACH_KM:
-            return [(t, a * la, b * lo) for t, la, lo in track]
+    for swap in (False, True):
+        y0, x0 = (lon0, lat0) if swap else (lat0, lon0)
+        if swap and max(abs(x[2]) for x in track) > 90:  # no latitude
+            break
+        for a, b in ((1, 1), (-1, 1), (1, -1), (-1, -1)):
+            km = 6371 * np.hypot(np.radians(lats - a * y0),
+                                 np.radians(lons - b * x0) * np.cos(np.radians(a * y0)))
+            if np.nanmin(km) <= GPS_REACH_KM:
+                return [(t, a * lo, b * la) if swap else (t, a * la, b * lo) for t, la, lo in track]
     return None
 
 
@@ -9315,6 +9323,19 @@ def _latin(name):
     """A name in Cyrillic written in Latin letters, as the mapping writes Bulgarian and Russian towns: Търговище is
     Targovishte."""
     return ''.join(CYRILLIC.get(c.lower(), c) for c in str(name or ''))
+
+
+# Greek written in Latin letters, as OpenStreetMap's own Latin names and most titles do (ELOT 743), pairs first
+GREEK = {'ου': 'ou', 'αυ': 'av', 'ευ': 'ev', 'γγ': 'ng', 'γχ': 'nch', 'α': 'a', 'β': 'v', 'γ': 'g', 'δ': 'd',
+         'ε': 'e', 'ζ': 'z', 'η': 'i', 'θ': 'th', 'ι': 'i', 'κ': 'k', 'λ': 'l', 'μ': 'm', 'ν': 'n', 'ξ': 'x', 'ο': 'o',
+         'π': 'p', 'ρ': 'r', 'σ': 's', 'ς': 's', 'τ': 't', 'υ': 'y', 'φ': 'f', 'χ': 'ch', 'ψ': 'ps', 'ω': 'o'}
+
+
+def _greek_latin(name):
+    """A name in Greek in Latin letters, without accents: Μύλοι is myloi. Other letters stay."""
+    bare = ''.join(c for c in unicodedata.normalize('NFD', str(name or '').lower()) if not unicodedata.combining(c))
+    bare = re.sub(r'([αε])υ(?=[θκξπσςτφχψ])', r'\1φ', bare)  # (Ναύπλιο is nafplio, Παύλος pavlos)
+    return re.sub('|'.join(GREEK), lambda m: GREEK[m[0]], bare)
 
 
 def _same_name(a, b):
@@ -13927,8 +13948,11 @@ def _town_near(name, home, km=60, bare=False):
     # in Vaud (ekZtkOZ4Wnc, Ka-2DTmoewY; user, 2026-12-12: "chapters were not used to offer localities")
     # (a district of a city too: Crângași is Bucharest's, no village 50 km off; its name may go on: "Hasle (LU)")
     key = _name_key(name)
+    # (its Greek name in Latin letters too: the "Myloi" between Nafplio and Kiveri is Μύλοι, Myli in OpenStreetMap's
+    # English; the nearest "Myloi" by name was 75 km off, so its stretch went in as Nea Kios: q_UnGMtGKMs, 2026-12-24)
+    own = lambda x: (x.raw.get('namedetails') or {}).get('name')  # noqa: E731
     same = [x for x in found if key in {_name_key(re.sub(r'\s*\(.*', '', n or '')) for n in (
-        x.raw.get('name'), (x.raw.get('namedetails') or {}).get('name'))}]
+        x.raw.get('name'), own(x), _greek_latin(own(x)))}]
     r = min(same, key=lambda x: _km(home[3], home[4], x.latitude, x.longitude)) if same else next(iter(found), None)
     if r is None:
         return None
@@ -17509,8 +17533,19 @@ document.querySelectorAll('.routemap').forEach(drawRoute);
 async function refreshRoute(video) {
   const slot = document.querySelector(`.routeslot[data-video="${video}"]`);
   if (!slot) return;
+  // a new town is looked up first, some seconds: say so (user, 2026-12-24: the map "did not update", "it did, but
+  // later"), and only the latest change's map is drawn
+  const turn = slot.dataset.turn = String(+(slot.dataset.turn || 0) + 1);
+  slot.querySelectorAll('.routewait').forEach(x => x.remove());
+  const wait = document.createElement('div');
+  wait.className = 'routewait';
+  wait.textContent = 'updating the map…';
+  slot.prepend(wait);
   let out;
-  try { out = await (await fetch('route?' + new URLSearchParams({ video }))).json(); } catch (e) { return; }
+  try {
+    out = await (await fetch('route?' + new URLSearchParams({ video }))).json();
+  } catch (e) { wait.remove(); return; }
+  if (slot.dataset.turn !== turn) return;
   slot.innerHTML = '';
   if (!out.route) return;
   const el = document.createElement('div');
@@ -17684,8 +17719,9 @@ def localities_route(p, plan_dir, mapping):
     # minus signs put Rio's track in Saudi Arabia (kZkUHpCBmtI; user, 2026-12-06: "map shows locations not in Brazil")
     if len(gps):
         track = [tuple(x) for x in gps.tolist()]
-        fit = gps_fit(track, mapping[mapping['country'].isin({e['locality'][2] for e in entries})]) \
-            or gps_fit(track, mapping)
+        # only in the video's own countries: any country's localities put q_UnGMtGKMs's Greek towns in the Red Sea
+        # (2026-12-24); a track that fits none of them leaves the map to the towns' own points
+        fit = gps_fit(track, mapping[mapping['country'].isin({e['locality'][2] for e in entries})])
         gps = np.asarray(fit).reshape(-1, 3) if fit else np.zeros((0, 3))
     stops, seen = [], set()
     for e in entries:
