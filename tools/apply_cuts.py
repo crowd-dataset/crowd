@@ -74,6 +74,8 @@ OVERWRITE_OUTPUTS = True
 USE_ONLY_YES_ROWS = True
 
 MIN_SEGMENT_LENGTH_SEC = 1
+# two answers this close to each other in a video are about the same cut
+SAME_CUT_SEC = 0.5
 
 CSV_CHUNKSIZE = 500_000
 
@@ -708,6 +710,7 @@ def load_yes_cuts(cut_times_csv):
         cuts_by_segment.setdefault(key, []).append({
             "csv_file": csv_file,
             "raw_cut_time": raw_cut_time,
+            "reviewed_at": str(row.get("reviewed_at", "")),
             "previous_end_time": floor_time(raw_cut_time),
             "next_start_time": ceil_time(raw_cut_time),
         })
@@ -728,6 +731,33 @@ def load_yes_cuts(cut_times_csv):
         )
 
     return cuts_by_segment
+
+
+def load_later_no_times(cut_times_csv):
+    """Times answered "no" per video, with the time of the answer: {video_id: [(cut time, reviewed_at), ...]}."""
+    df = pd.read_csv(cut_times_csv, dtype=str, keep_default_na=False)
+    times = {}
+    if "is_correct" not in df.columns or "reviewed_at" not in df.columns:
+        return times
+    for _, row in df[df["is_correct"].str.strip().str.lower().eq("no")].iterrows():
+        video_id = parse_csv_file_name(row["csv_file"])[0]
+        if video_id is not None:
+            times.setdefault(video_id, []).append((float(row["absolute_time_sec"]), row["reviewed_at"]))
+    return times
+
+
+def cuts_from_other_starts(cuts_by_video, no_times, video_id, segment_start, segment_end):
+    """
+    Cuts inside a segment that were reviewed on a clip of the same video with another start: the segment's start has
+    changed since (trimmed, or split at another cut), so the start in the name of the clip no longer finds it.
+    A cut that a later answer calls "no" (within SAME_CUT_SEC) is left out.
+    """
+    return [
+        cut for key, cut in cuts_by_video.get(video_id, [])
+        if key[1] != normalise_time_key(segment_start) and segment_start < cut["raw_cut_time"] < segment_end
+        and not any(abs(t - cut["raw_cut_time"]) <= SAME_CUT_SEC and at > cut["reviewed_at"]
+                    for t, at in no_times.get(video_id, []))
+    ]
 
 
 def get_valid_cuts_for_segment(cuts, segment_start, segment_end):
@@ -831,6 +861,11 @@ def split_mapping_and_build_plans(mapping_csv, cut_times_csv):
     )
 
     cuts_by_segment = load_yes_cuts(cut_times_csv)
+    cuts_by_video = {}
+    for cut_key, items in cuts_by_segment.items():
+        cuts_by_video.setdefault(cut_key[0], []).extend((cut_key, item) for item in items)
+    no_times = load_later_no_times(cut_times_csv)
+    moved_cuts = 0
 
     split_plans = {}
     split_logs = []
@@ -861,6 +896,11 @@ def split_mapping_and_build_plans(mapping_csv, cut_times_csv):
                 )
 
                 candidate_cuts = cuts_by_segment.get(key, [])
+                other_cuts = cuts_from_other_starts(cuts_by_video, no_times, video_id, segment_start, segment_end)
+                if other_cuts:
+                    moved_cuts += len(get_valid_cuts_for_segment(other_cuts, segment_start, segment_end))
+                    by_second = {cut["previous_end_time"]: cut for cut in other_cuts + candidate_cuts}
+                    candidate_cuts = sorted(by_second.values(), key=lambda cut: cut["raw_cut_time"])
 
                 valid_cuts = get_valid_cuts_for_segment(
                     cuts=candidate_cuts,
@@ -954,6 +994,7 @@ def split_mapping_and_build_plans(mapping_csv, cut_times_csv):
     print(f"Matched and split segment keys: {len(used_cut_keys)}")
     print(f"Unmatched cut segment keys: {len(unused_cut_keys)}")
     print(f"Total split cuts applied: {len(split_logs)}")
+    print(f"Of these, found by their time in a segment whose start has changed: {moved_cuts}")
     print(f"Saved updated mapping: {OUTPUT_MAPPING_CSV}")
     print(f"Saved mapping split log: {OUTPUT_LOG_CSV}")
 
