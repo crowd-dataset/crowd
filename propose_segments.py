@@ -8121,7 +8121,8 @@ NAMESAKE_RATIO = 4  # a city this many times bigger than every namesake a title 
 # towns named after a landform: right after a capitalised name they are the end of that name ("Red Rock Canyon"
 # is no Canyon, TX: KlILKnTeVag; "Myrtle Beach", "Great Plains"; user, 2026-10-16), unless that word only leads in
 # to the place ("Driving Through Summit, NJ")
-LANDFORM_TOWNS = {'canyon', 'beach', 'plains', 'summit', 'mesa', 'gap', 'bay'}
+# (and a trail: "Louis Riel Trail", a highway in Saskatchewan, is no Trail, BC: pwj6S8rkTiQ, SV-d1H13SrI; 2026-12-24)
+LANDFORM_TOWNS = {'canyon', 'beach', 'plains', 'summit', 'mesa', 'gap', 'bay', 'trail'}
 LEAD_WORDS = {'in', 'into', 'to', 'from', 'through', 'thru', 'around', 'across', 'near', 'via', 'of', 'and', 'the',
               'downtown', 'drive', 'driving', 'drives', 'visit', 'visiting', 'exploring', 'explore', 'tour', 'night',
               'morning', 'evening', 'sunset', 'sunrise', 'rainy', 'snowy', 'winter', 'summer', 'spring', 'fall',
@@ -10592,6 +10593,10 @@ def canadian_end(name, title, home=None):
     return m['name'], CA_PROVINCES.get(m['code'])
 
 
+BY_VEHICLE = re.compile(r'\s+by\s+(?:my\s+|a\s+)?(?:car|bus|coach|van|truck|lorry|taxi|cab|road|(?:motor|e-)?bike|'
+                        r'bicycle|motorcycle|scooter|moped)\b.*$', re.I)
+
+
 def drive_ends(title, df, home=None, new_ok=False):
     """(OpenStreetMap hit, locality) of where a drive "from A to B" starts and of where it ends (either may be
     None when not found), or None when the title names no such drive. new_ok: an end OpenStreetMap names in another
@@ -10624,6 +10629,9 @@ def drive_ends(title, df, home=None, new_ok=False):
     first, last = (re.sub(r'[^\w.)]+$', '', x) for x in (first, last))
     # nor the picture's quality: "Hollywood to Ventura 4K" ends in Ventura (lKtZ5xqatFo)
     first, last = (re.sub(r'(?:\s+(?:[2-8]K|HDR|UHD|\d+\s?fps|\d{3,4}p))+$', '', x, flags=re.I) for x in (first, last))
+    # nor how it is driven: "Travel from Braila to Isaccea by car" ends in Isaccea (cl4-outb8vg; user, 2026-12-24)
+    # (its end only: "Corsica by Road - Porto-Vecchio to Bonifacio" starts in Porto-Vecchio)
+    last = BY_VEHICLE.sub('', last)
     # nor the sentence after it: "Lake Cowichan to Duncan BC Canada. Smooth Driving on Vancouver Island." ends in
     # Duncan (1RI-F-X5sHU, freejazzvan; a dot after a longer word: "St. Louis" and "Mt. Vernon" keep theirs)
     first, last = (re.sub(r'(?<=[^\W\d_]{4})\.\s.*$', '', x) for x in (first, last))
@@ -10675,12 +10683,15 @@ def drive_ends(title, df, home=None, new_ok=False):
     # "from Newburgh to Brewster, New York": both ends in the states the title names (Maine has both too); with
     # one state named, each end is looked up in it ("Newburgh, New York"); only states of a country the title
     # names ("de San Juan hacia Carolina, Puerto Rico" names no San Juan province of Argentina)
+    # ... also right before its country ("Saskatoon City to Hague Town. Driving North on Louis Riel Trail. Saskatchewan
+    # Canada Highway.", izFwyJPc8ks: looked for near Vancouver, the channel's home, 1,200 km off; user, 2026-12-24)
     named = {sub.name for code in (only or codes) for sub in _subdivisions(code) or []
              if sub.name not in COUNTRIES  # Puerto Rico is a US subdivision but a country of the mapping
              and re.search(rf'\b{re.escape(sub.name)}\b', title)
              # as a qualifier of a place: after a comma or in an end's own words, not a road's name elsewhere in
              # the title ("Hollywood to Ventura 4K | Highland & Cahuenga Route" is in no Highland, Scotland)
              and (re.search(rf',\s*{re.escape(sub.name)}\b', title)
+                  or re.search(rf'\b{re.escape(sub.name)},?\s+{re.escape(countries.get(code, sub.name))}\b', title)
                   # after a town's name in an end, not heading it: "New York City To Toronto" names no state, its
                   # Toronto is no Toronto, New York (ikS5Ru3CV8s; user, 2026-10-16); nor do Kansas City, Washington DC
                   or any(re.search(rf'\S\s+{re.escape(sub.name)}\b', _without_longer(x, sub.name, names.values()))
@@ -11645,7 +11656,7 @@ def _box(lat, lon, km):
 
 
 def route_localities(title, df, home=None, max_km=None, map_path=None, via_names=None, stop_names=None,
-                     link_points=None):
+                     link_points=None, known=None):
     """([(share of the drive where it starts, where it ends, locality)], the route for a map) along the car route
     of a drive "from A to B" through two different towns, else ([], None). The towns on the way are looked up on
     OpenStreetMap every 1/ROUTE_SAMPLES of the driving time, so the borders are an estimate that assumes the video
@@ -11655,7 +11666,8 @@ def route_localities(title, df, home=None, max_km=None, map_path=None, via_names
     not found (OkEXG95VyKk: Newport to Manhattan, from a channel whose home is Cusco). via_names: the stops a title
     lists (place_list), whose first and last stand in for A and B when those are not found; stop_names: places the
     route only passes (title_via). link_points: [(lat, lon)] of the stops of the Google Maps route the description
-    links (maps_points): its first and last are A and B where those are not found or far from them."""
+    links (maps_points): its first and last are A and B where those are not found or far from them. known: the
+    locality a label in the picture names: no namesake, so with it as an end the other may be past max_km."""
     ends = drive_ends(title, df, home, new_ok=bool(via_names))
     if not ends and not map_path and not link_points:
         return [], None
@@ -11759,7 +11771,10 @@ def route_localities(title, df, home=None, max_km=None, map_path=None, via_names
     # or sped up (At7MojYCb0I: 115 km from Alanya to Antalya in 46 min with two cuts; user, 2026-10-29: the drive
     # starts in Alanya)
     pair = (start and end and start[2] == end[2] and _km(a[4], a[5], b[4], b[5]) <= PAIR_KM
-            and all(add_video.get_existing_locality_row(df, *x)[1] is not None for x in (start, end)))
+            and (all(add_video.get_existing_locality_row(df, *x)[1] is not None for x in (start, end))
+                 # ... or one is what a label in the picture says (cl4-outb8vg: "Travel from Braila to Isaccea", 60 km
+                 # in 13 min of an edited video, was all Braila; user, 2026-12-24: "drive between 2 cities")
+                 or known in (start, end)))
     if not (start and end) or max_km and _km(a[4], a[5], b[4], b[5]) > max_km and not pair:
         return [], None
     # a drive within one locality (between its neighbourhoods): one stretch, no route needed; but not from its town
@@ -12133,12 +12148,38 @@ def start_town(p, df, home, segs, t1, sig_path):
     return True
 
 
-def split_route(p, df, home=None, sig_path=None):
+AWAY_KM = 300  # a drive abroad may cross into a country with mapping localities this near the town it is in
+SEEN_PLACE = re.compile(r'locality [^;]* from a label on the screen')
+
+
+def away_home(p, df, home):
+    """The locality a drive "from A to B" was already placed in, as (locality, state, country, lat, lon), when it is
+    one of the title's ends and FAR_KM or more from the channel's home, else None: a trip's other end is near it, not
+    near home (gyLuwPs-KNk, "From Annemasse to Carouge" by a channel mostly in Kyiv: neither end was found near Kyiv
+    and all 32 min were Annemasse; user, 2026-12-24: "drive between 2 towns")."""
+    e = p['entries'][0]
+    at = _locality_anchor(e['locality'], df) if home and e.get('locality') and e.get('guessed') else None
+    if not at or pd.isna(at[3]) or _km(home[3], home[4], at[3], at[4]) < FAR_KM:
+        return None
+    title = english_states(p.get('drive_title') or p.get('title') or '')
+    m = next((m for r in FROM_TO if (m := r.search(title))), None)
+    ends = [_name_key(re.sub(r'\s*[,(].*', '', x)) for x in m.groups()[:2]] if m else []
+    return at if _name_key(at[0]) in ends else None
+
+
+def split_route(p, df, home=None, sig_path=None, everywhere=None):
     """Split an untouched one-group proposal of a drive "from A to B" into the localities along its route, the
     driving time spread over them as on the route. Returns whether it was split. sig_path: the video's signals; without
-    the object counts or town scenes that tell town driving from the highway, only A and B get segments."""
+    the object counts or town scenes that tell town driving from the highway, only A and B get segments. everywhere:
+    the whole mapping, for a drive abroad (away_home), whose ends may be in two countries."""
     if len(p.get('entries', [])) != 1:
         return False
+    if away := away_home(p, df if everywhere is None else everywhere, home):
+        home = away
+        if everywhere is not None:
+            near = everywhere[[_km(away[3], away[4], *x) <= AWAY_KM
+                               for x in zip(everywhere['lat'].astype(float), everywhere['lon'].astype(float))]]
+            df = everywhere[everywhere['country'].isin(set(near['country']) | set(df['country']))]
     segs = p['entries'][0]['segments']
     if not segs or any(s.get('decision') or s.get('applied') for s in segs):
         return False
@@ -12160,7 +12201,8 @@ def split_route(p, df, home=None, sig_path=None):
     title = started_title(p, df, home, t1 / 3600 * MAX_KMH)
     shares, route = route_localities(title, df, home, max_km=t1 / 3600 * MAX_KMH,
                                      map_path=map_route(sig, df), via_names=p.get('drive_via'),
-                                     stop_names=p.get('drive_stops'), link_points=links)
+                                     stop_names=p.get('drive_stops'), link_points=links,
+                                     known=loc if SEEN_PLACE.search(p.get('note') or '') else None)
     if not shares:
         return start_town(p, df, home, segs, t1, sig_path)
     if all(loc is None for _, _, loc in shares):
@@ -15506,7 +15548,7 @@ def process_channel(url, country, out_dir, pause_s=15, limit=None, download=True
     for p in new:
         sig_path = os.path.join(out_dir, f"{p['video']}_signals.npz")
         reach = df[title_reach(df, in_reach, p.get('drive_title') or p['title'])]
-        split_gps(p, df, out_dir, reach) or split_route(p, reach, home, sig_path)
+        split_gps(p, df, out_dir, reach) or split_route(p, reach, home, sig_path, df)
         if 'entries' in p:  # road signs read (a drive between towns): their towns noted, with a route or not
             note_signs(p, sign_towns(sig_path, [e['locality'] for e in p['entries'] if e.get('locality')],
                                      df[title_reach(df, in_reach, p['title'])], (p.get('route') or {}).get('path')))
@@ -16926,8 +16968,31 @@ function choose(input, [locality, state, country]) {
   box.querySelector('.loc-suggestions').classList.remove('open');
   saveLocality(input);
 }
+// a name copied from a title in capitals as the mapping writes names: SAN JUAN DEL RIO is San Juan del Rio (user,
+// 2026-12-24: "automatically turn names of cities that i paste in title case"); a name with a small letter, and one of
+// up to 3 letters (NYC), stay as they are
+const SMALL_WORDS = new Set(('de del della delle dei di da do dos das du des la las le les lo los el al en y e i of ' +
+  'the on upon under over in by and am an der den dem bei im aan op ob van von zu zur nad pod na sul sur sous aux ' +
+  'au à es').split(' '));
+function titleCase(name) {
+  if (name !== name.toUpperCase() || (name.match(/\\p{Lu}/gu) || []).length < 4) return name;
+  const words = name.toLowerCase().normalize('NFC').split(/([\\s\\-/(),]+)/);
+  const cap = w => w.replace(/^\\P{L}*\\p{L}\\u0307?/u, c => c.toUpperCase().normalize('NFC'));
+  return words.map((w, i) => {
+    if (i && i < words.length - 1 && SMALL_WORDS.has(w)) return w;
+    const own = w.match(/^(d|l|dell|dall|sant|o)(['’])(\\p{L}{2,}.*)$/u);  // D'ALENE, L'AQUILA; not XI'AN
+    if (own) return (i && own[1] === 'd' ? 'd' : cap(own[1])) + own[2] + cap(own[3]);
+    return cap(w).replace(/^Mc(?=\\p{L}{3})(\\p{L})/u, (_, c) => 'Mc' + c.toUpperCase());
+  }).join('');
+}
+document.addEventListener('paste', e => {
+  const field = e.target.closest && e.target.closest('.loc-name');
+  if (field) setTimeout(() => { field.value = titleCase(field.value); });  // the pasted text is in it after the event
+});
 async function saveLocality(el) {
   const box = el.closest('.locbox');
+  const typed = box.querySelector('.loc-name');
+  typed.value = titleCase(typed.value);
   // coordinates typed for the locality: the town there, pinned at them (user, 2026-12-08)
   const typedAt = parseLatLon(box.querySelector('.loc-name').value.trim());
   if (typedAt) {
@@ -18268,7 +18333,9 @@ def review(plan_path, port=None):
             hit = _nominatim('geocode', f'{locality}, {country}', addressdetails=True, language='en', timeout=15)
         except Exception:  # the lookups raise anything from network errors to missing fields
             hit = None
-        state = _mapping_state(hit.raw.get('address', {}).get('state'), rows, country) if hit else None
+        # (with its ISO code: OpenStreetMap's English "Geneva" is the canton Genève, GE; Carouge, 2026-12-24)
+        address = hit.raw.get('address', {}) if hit else {}
+        state = _mapping_state(address.get('state'), rows, country, _region_code(address) or None)
         return jsonify(state=state, source='OpenStreetMap')
 
     @app.route('/where')
