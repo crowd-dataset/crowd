@@ -30,6 +30,7 @@ import threading
 import time
 import unicodedata
 import webbrowser
+import zipfile
 from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from functools import lru_cache, partial, wraps
@@ -2219,6 +2220,9 @@ def propose(sig, p=PARAMS):
     elif (end := rapid_montage_end(sig)) is not None:
         keep[:end * FPS] = False
         notes.append(f'montage of highlights 0-{end}s (a cut every second or two)')
+    elif (end := rear_opening(sig)) is not None:
+        keep[:end * FPS] = False
+        notes.append(f'opening clips from the rear camera 0-{end}s')
     elif (end := montage_end(sig)) is not None:  # a hint: in most channels early cuts are something else
         notes.append(f'possible montage of highlights 0-{end}s: check where the drive starts')
     if (end := promo_cut(sig)):  # see PROMO_TEXT
@@ -3635,6 +3639,81 @@ def rapid_montage_end(sig, n=5, gap=3, score=0.3, ratio=8, first=4):
     return round(run[-1] + 1) if len(run) >= n else None
 
 
+def rear_opening(sig):
+    """Seconds where opening clips that look backwards end and the drive begins, else None: a montage_end from 6 s on,
+    before which the picture flow converges (the road runs away from the camera: fHbwwRah62w's three clips to 0:09.5,
+    offered from 0:01; user, 2026-12-24: "rear camera in the beginning") and in the 30 s after it spreads out. Of
+    28,290 proposed videos 6 have one; the reviewer started the drive after it in the 5 decided. A flow that converges
+    less (median -0.2) is a turn as often."""
+    if 'spread' not in sig or (end := montage_end(sig)) is None or end < 7:
+        return None
+    r = np.where(sig['motion'] > 2 * PARAMS['moving_flow'], sig['spread'] / (sig['motion'] + 0.05), np.nan)
+    head, drive = r[1:(end - 1) * FPS], r[end * FPS:(end + 30) * FPS]
+    head, drive = head[np.isfinite(head)], drive[np.isfinite(drive)]
+    if len(head) >= 6 and len(drive) >= 15 and np.median(head) < -0.5 and (head < 0).mean() >= 0.8 \
+            and np.median(drive) > FRONT_SPREAD:
+        return end
+    return None
+
+
+# the same clip at the start of several of a channel's videos is no drive: lostinbrazilrj's stone temple to 0:07, its
+# zoom taken for the drive's start by the saturation rule ("intro 0-1s"; O_Grjiy-nLU; user, 2026-12-24: "there is an
+# opening scene in the beginning. it wasn't cut"). Of 28,290 proposed videos the opening of 6 s or more was kept in one
+# approved (the same temple, missed) and cut in all others; shorter ones (roamingNwatching's fade-in) were kept
+SHARED_MIN_S, SHARED_MAX_S, SHARED_WITH, SHARED_TOL = 6, 45, 3, 4.0
+
+
+@lru_cache(maxsize=2000)
+def _opening_look(path, _mtime):
+    """The brightness and contrast (std, sky, ground) of a video's first minute, a row per frame, else None."""
+    try:
+        with np.load(path) as sig:
+            if any(c not in sig.files or len(sig[c]) < 60 * FPS for c in ('std', 'sky', 'ground')):
+                return None
+            return np.stack([sig[c][:60 * FPS] for c in ('std', 'sky', 'ground')], 1)
+    except (OSError, ValueError, KeyError, EOFError, zipfile.BadZipFile):
+        return None
+
+
+def shared_opening(video_id, out_dir, newest=1000):
+    """Seconds of the opening that SHARED_WITH other videos of the batch (its newest signals) show too, else 0."""
+    files = []
+    with os.scandir(out_dir) as it:
+        for f in it:
+            if f.name.endswith('_signals.npz'):
+                files.append((f.stat().st_mtime, f.path))
+    mine = os.path.join(out_dir, f'{video_id}_signals.npz')
+    if not os.path.exists(mine) or (look := _opening_look(mine, os.path.getmtime(mine))) is None:
+        return 0
+    alike = []
+    for at, path in sorted(files, reverse=True)[:newest]:
+        if path != mine and (other := _opening_look(path, at)) is not None:
+            alike.append(int(np.cumprod(np.abs(other - look).max(1) <= SHARED_TOL).sum()))
+    n = sorted(alike)[-SHARED_WITH] if len(alike) >= SHARED_WITH else 0
+    # (a dark or plain picture that does not change is no clip: a fade-in, a night)
+    if not SHARED_MIN_S * FPS <= n <= SHARED_MAX_S * FPS or np.median(look[1:n, 0]) <= 12 \
+            or np.ptp(look[1:n, 0]) + np.ptp(look[1:n, 1]) <= 6:
+        return 0
+    return n / FPS
+
+
+def trim_shared_opening(p, out_dir):
+    """Start a just-proposed video after the opening its channel's other videos show too, a second after the last
+    frame alike (the drive shows through its end); one that starts after that frame stays. Returns whether it did."""
+    if not p.get('entries') or not (alike := shared_opening(p['video'], out_dir)) \
+            or not any(s['start'] <= alike for e in p['entries'] for s in e['segments']):
+        return False
+    end = int(np.ceil(alike + 1))
+    for e in p['entries']:
+        e['segments'] = [dict(s, start=max(s['start'], end)) for s in e['segments'] if s['end'] > end + 30]
+    p['entries'] = [e for e in p['entries'] if e['segments']]
+    if not p['entries']:
+        del p['entries']
+        p['exclude'] = f'nothing left after the first {end}s, the opening this channel puts before its drives'
+    p['note'] = f"{p.get('note', '')}; intro 0-{end}s: an opening other videos of this channel show too".lstrip('; ')
+    return True
+
+
 def montage_channel(plan, out_dir):
     """Whether this channel opens its videos with highlight montages: in the videos reviewed so far that have one
     by montage_end, the reviewer started the drive after it at least 3 times and 3 times as often as not."""
@@ -3747,14 +3826,15 @@ def trim_lead_in(p, lead):
 # again from its signals (propose(..., ONE_PLACE)), which brought it back (VI_BelZyrAE: "intro 0-43s" in the note,
 # proposed from 0:01, the reviewer started it at 0:44; of 87 reviewed videos whose trim was undone so, the reviewer
 # started 62 after it and 25 up to 20 s before it, 256 s in all; user, 2026-10-23)
-INTRO_TRIMMED = re.compile(r"intro 0-(\d+)s: (?:this channel's drives start|a montage of highlights)")
+INTRO_TRIMMED = re.compile(r"intro 0-(\d+)s: (?:this channel's drives start|a montage of highlights|"
+                           r"an opening other videos)")
 
 
 def keep_trim(p):
     """Start a just-proposed video again no earlier than the opening its note says was trimmed off."""
-    if not (m := INTRO_TRIMMED.search(p.get('note') or '')) or not p.get('entries'):
+    if not (leads := INTRO_TRIMMED.findall(p.get('note') or '')) or not p.get('entries'):
         return
-    lead = int(m.group(1))
+    lead = max(map(int, leads))
     for e in p['entries']:
         e['segments'] = [dict(s, start=max(s['start'], lead)) for s in e['segments'] if s['end'] > lead + 30]
     p['entries'] = [e for e in p['entries'] if e['segments']]
@@ -15025,6 +15105,8 @@ def process_channel(url, country, out_dir, pause_s=15, limit=None, download=True
             trim_montage(plan[vid], dict(np.load(sig_path)))
         if analysed and (lead := max(channel_lead_in(meta.get('channel_id'), df) or 0, batch_lead_in(plan))):
             trim_lead_in(plan[vid], lead)
+        if analysed:
+            trim_shared_opening(plan[vid], out_dir)
         try:
             town_sign_split(plan[vid], sig_path, df, early[0] if early else None, labels_towns(plan))
         except Exception as e:  # a lookup gone wrong must not stop the batch
@@ -15563,6 +15645,15 @@ def process_channel(url, country, out_dir, pause_s=15, limit=None, download=True
                            'exclude': 'another camera is shown in a corner of the picture (picture-in-picture, faint: '
                                       f'where {inset[1]} videos of this batch show one)'}
                 touched.append(v)
+    # the batch's first videos were proposed before others with the same opening were there (see shared_opening)
+    if any('an opening other videos' in p.get('note', '') for p in new):
+        for v, p in plan.items():
+            if p.get('entries') and not p.get('undo') \
+                    and not any(s.get('decision') or s.get('applied') for e in p['entries'] for s in e['segments']):
+                was = json.dumps(p, sort_keys=True)
+                if trim_shared_opening(p, out_dir) and v not in touched:
+                    committed.setdefault(v, was)  # replaced only if nobody changed it since
+                    touched.append(v)
     commit(touched)
     sort_kept_copies(out_dir, plan)
     kept = sum('entries' in p for p in new)
