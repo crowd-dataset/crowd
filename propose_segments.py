@@ -28,6 +28,7 @@ import sys
 import tempfile
 import threading
 import time
+import traceback
 import unicodedata
 import webbrowser
 import zipfile
@@ -10619,7 +10620,10 @@ def drive_ends(title, df, home=None, new_ok=False):
     # neighbourhood is not
     first = re.sub(r"^.+?\s+(?:in|en)\s+(?:the\s+)?(?=[A-Z])", '', first)
     # "el Puerto de San Juan", "Centro de Adjuntas": a sight or part of a town is looked for as that town
-    first, last = (re.sub(r"^(?:el |la )?\S.*?\s+(?:de|del)\s+(?=[A-ZÀ-Þ])", '', x) for x in (first, last))
+    # (not a town's own name: "Amsterdam Zuid - Ouderkerk aan de Amstel" ended in "Amstel", ALwg48LGgE8, 2026-12-24)
+    first, last = (x if re.search(r'\b(?:aan|op) de\b', x)
+                   or re.sub(r'\s*[,(].*', '', x).lower() in _all_mapping_names()
+                   else re.sub(r"^(?:el |la )?\S.*?\s+(?:de|del)\s+(?=[A-ZÀ-Þ])", '', x) for x in (first, last))
     # a note in brackets is no part of the name ("Kansas City (Legends Outlets)": wAseuJ91-S4), nor "!" ("To Toronto!")
     # kept to look for when the name is not found ("Shintabisokobashi (Yaotsu)", a bridge in Yaotsu: UtxD2cN4iTo)
     notes = [(n.group(1) if (n := re.search(r'\(([^)]*)\)', x) or re.match(r'\s*\(([^)]*)\)', title[m.end(k):]))
@@ -11066,7 +11070,10 @@ DASH_NOT_PLACE = NOT_PLACE | STREET_WORDS | {'day', 'time', 'lapse', 'sunny', 'w
                                              'motorway', 'raw', 'uncut', 'pov', 'boulevard', 'city', 'town', 'into',
                                              'to', 'from', 'via'}
 _PAIR_NAME = rf"{_DASH_WORD}(?: (?:(?:aan|op|den|de) )*{_DASH_WORD})*"
-_BARE_END = (r"(?:\s*\([^)]*\))?(?:\s*$|\.(?:\s|$)|[_ ]\d{6,8}(?:_\d+)?(?:\.\w+)?$|\s+\d{4}$|\s+(?=[a-z])"
+_BARE_END = (r"(?:\s*\([^)]*\))?(?:\s*$|\.(?:\s|$)|[_ ]\d{6,8}(?:_\d+)?(?:\.\w+)?$|\s+\d{4}$"
+             # ... or one with spaces, and no name goes on after it: "Uithoorn  - Nes aan de Amstel 2023 09 11 18 32
+             # 53" ended in "Nes" (H0_bQ1cdkLY, robertlogger; user, 2026-12-24: "drive between 2 towns")
+             rf"|\s+\d{{4}}(?:[ _-]\d{{2}}){{2,5}}$|\s+(?!(?:(?:aan|op)(?: de[nr]?)?|den) {_DASH_WORD})(?=[a-z])"
              # ... or a day's date with dots: "Pernik - Sofia 9.12.2025" (see drive_title)
              r"|\s*\d{1,2}\.\d{1,2}\.\d{2,4}\.?\s*$)")
 BARE_PAIR = re.compile(rf"\s*({_PAIR_NAME})(?:\s+[-–—]\s*|\s*[-–—]\s+|[-–—](?=[^_]*_\d))({_PAIR_NAME})" + _BARE_END)
@@ -12167,6 +12174,30 @@ def away_home(p, df, home):
     return at if _name_key(at[0]) in ends else None
 
 
+def own_town_ends(title, df, home, towns):
+    """The title of a drive "from A to B" with an end no map names, a part of one of the towns (localities) the drive
+    or its channel is in, as that town: "Amstelveen - Amsterdam Havens West via A9", "Amstelveen - Amsterdam Remise
+    Karperweg" (f6toJoZ0Sj0, KWmygzfqu7E, robertlogger: Amsterdam all through; 2026-12-24), or found only as a
+    namesake far from it ("Uithoorn - Amstelveen Waardhuizen": a Waardhuizen 60 km off, X-fMnEtEhmA). No other
+    town's: "Washington Heights" in New York is not in Washington."""
+    m = next((m for r in FROM_TO if (m := r.search(english_states(title or '')))), None)
+    own = [next((t for t in towns if _name_key(x).startswith(_name_key(t[0]) + ' ')), None)
+           for x in m.groups()[:2]] if m else [None, None]
+    if not any(own) or not (ends := drive_ends(title, df, home)):
+        return title
+    names, swapped = [], False
+    for t, (hit, loc), x in zip(own, ends, m.groups()[:2]):
+        at = _locality_anchor(list(t[:3]), df) if t else None
+        part = t and (not loc or at and hit and _name_key(loc[0]) != _name_key(t[0])
+                      and _km(at[3], at[4], hit[4], hit[5]) > 30)
+        # the other end is a town by the name the title writes
+        if not t and not (loc and _name_key(loc[0]) == _name_key(re.sub(r'\s*[,(].*', '', x.strip()))):
+            return title
+        names.append(t[0] if part else x.strip())
+        swapped = swapped or bool(part)
+    return 'from {} to {}'.format(*names) if swapped else title
+
+
 def split_route(p, df, home=None, sig_path=None, everywhere=None):
     """Split an untouched one-group proposal of a drive "from A to B" into the localities along its route, the
     driving time spread over them as on the route. Returns whether it was split. sig_path: the video's signals; without
@@ -12199,6 +12230,10 @@ def split_route(p, df, home=None, sig_path=None, everywhere=None):
             and h[2] == common.get_iso2_country_code(common.correct_country(loc[2])) for pt in (links[0], links[-1])):
         links = None
     title = started_title(p, df, home, t1 / 3600 * MAX_KMH)
+    # (a title "A - B" only: in "Hong Kong Airport to Tsuen Wan" and "From Ben Tre Church To Mo Cay Bac" the reviewer
+    # kept the one town)
+    if BARE_PAIR.match(p.get('title') or ''):
+        title = own_town_ends(title, df, home, [x for x in (loc, home) if x])
     shares, route = route_localities(title, df, home, max_km=t1 / 3600 * MAX_KMH,
                                      map_path=map_route(sig, df), via_names=p.get('drive_via'),
                                      stop_names=p.get('drive_stops'), link_points=links,
@@ -15184,7 +15219,9 @@ def process_channel(url, country, out_dir, pause_s=15, limit=None, download=True
                 reach = reach & df['country'].isin(named)
             locate_now(plan[vid], df[reach], early[0], sig_path if analysed else None, meta, boilerplate)
         except Exception as e:  # a lookup gone wrong must not stop the batch; the full step tries again
-            print(f'  locality not found yet ({type(e).__name__})', flush=True)
+            at = traceback.extract_tb(e.__traceback__)[-1]
+            print(f'  locality not found yet ({type(e).__name__} {e} in {at.name}, {os.path.basename(at.filename)}:'
+                  f'{at.lineno})', flush=True)
         if montages and analysed:
             trim_montage(plan[vid], dict(np.load(sig_path)))
         if analysed and (lead := max(channel_lead_in(meta.get('channel_id'), df) or 0, batch_lead_in(plan))):
@@ -15203,9 +15240,13 @@ def process_channel(url, country, out_dir, pause_s=15, limit=None, download=True
         commit([vid])  # appears in an open review page straight away
 
     # a run cut off (hotspot, pause) saved its videos but never got to their localities: this run finishes them
+    # ... also a drive between two towns left in the one its title gave at first: 25 of robertlogger's, their first
+    # lookup failed and their pass cut off by a restart (2026-12-24)
     for v, p in plan.items():
         if (v not in touched and 'entries' in p and not p.get('located')
-                and not any(e.get('locality') for e in p['entries'])
+                and (not any(e.get('locality') for e in p['entries'])
+                     or len(p['entries']) == 1 and p['entries'][0].get('guessed') and not p.get('route')
+                     and any(r.search(english_states(p.get('drive_title') or p.get('title') or '')) for r in FROM_TO))
                 and not any(s.get('decision') or s.get('applied') for e in p['entries'] for s in e['segments'])):
             touched.append(v)
             committed[v] = json.dumps(p, sort_keys=True)  # saved below only if nobody changed it meanwhile
