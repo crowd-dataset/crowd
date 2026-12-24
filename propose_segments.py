@@ -5249,12 +5249,28 @@ def opening_clock(sig):
     return sorted((float(t), c) for t, x in texts.items() if (c := parse_clock(' '.join(x))) is not None)
 
 
+STEADY_FAST = 1.15  # an overlay clock running steadily at this rate or more: the video is sped up (see steady_speedup)
+
+
+def steady_speedup(rates):
+    """The rate the overlay's clock steadily runs at when that is STEADY_FAST or more, else None: 60% of the steps
+    (`rates`, at least 3) within 5% of the middle one and 5% at most in real time. 25 fps footage saved as 30 fps runs
+    at 1.2x (user, 2026-12-24: "Lower it", after 32 mapped videos at 1.15-1.5x were taken out). Real time with many
+    small cuts has steps at 1.0 too (7Mo0SxO_O3U, puVBvPGJHGg: 1.15 in the middle). Of 7,576 mapped videos with a clock
+    it calls 31 of those 32 and one more, sped up as well (gNodSF31iyQ); of 3,869 analysed ones none but such."""
+    rates = np.array(rates, float)
+    if len(rates) < 3 or np.median(rates) < STEADY_FAST:
+        return None
+    steady = np.mean(np.abs(rates / np.median(rates) - 1) <= 0.05) >= 0.6
+    return float(np.median(rates)) if steady and np.mean(np.abs(rates - 1) <= 0.05) <= 0.05 else None
+
+
 def overlay_speedup(sig):
     """Why the overlay says the video is sped up, else None: its time stamp runs faster than the video (at least 3
-    readings 20 s or more apart at a plausible 0.5-10x, the middle rate 1.4 or more and 70% of them over 1.3), or
-    its GPS positions imply over 140 km/h in the middle. A misread clock or a cut gives wild pairs (1,437x, then 1.0
-    again), never a steady rate; of 558 videos with a clock all run at 1.0, of 656 with GPS the fastest is a highway
-    at 128."""
+    readings 20 s or more apart at a plausible 0.5-10x, the middle rate 1.4 or more and 70% of them over 1.3, or
+    steadily at STEADY_FAST or more), or its GPS positions imply over 140 km/h in the middle. A misread clock or a cut
+    gives wild pairs (1,437x, then 1.0 again), never a steady rate; of 656 videos with GPS the fastest is a highway at
+    128."""
     clock = np.asarray(sig.get('clock', np.zeros((0, 2)))).reshape(-1, 2)
     rates = [((c2 - c1) % 86400) / (t2 - t1) for (t1, c1), (t2, c2) in zip(clock, clock[1:]) if t2 - t1 >= 20]
     few = 3
@@ -5272,6 +5288,8 @@ def overlay_speedup(sig):
     if (len(sane) >= few and len(sane) >= len(rates) / 2 and np.median(sane) >= 1.4
             and np.mean(np.array(sane) > 1.3) >= 0.7):
         return f'sped up: the time stamp in the picture runs {np.median(sane):.1f}x as fast as the video'
+    if few == 3 and len(sane) >= len(rates) / 2 and (r := steady_speedup(sane)):  # (the opening's steps are too short)
+        return f'sped up: the time stamp in the picture runs steadily {r:.2f}x as fast as the video'
     gps = np.asarray(sig.get('gps', np.zeros((0, 3)))).reshape(-1, 3)
     kmh = [_km(a[1], a[2], b[1], b[2]) / ((b[0] - a[0]) / 3600) for a, b in zip(gps, gps[1:]) if b[0] - a[0] >= 20]
     if len(kmh) >= 3 and np.median(kmh) > 140:
