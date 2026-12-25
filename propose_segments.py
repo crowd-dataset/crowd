@@ -8914,10 +8914,16 @@ def osm_aka(locality, country):
                        addressdetails=True, namedetails=True, language='en', timeout=15) or []
     for r in found:
         tags = r.raw.get('namedetails') or {}
-        names = _osm_names(tags.get('name') or '') + _osm_names(r.raw.get('name') or '')
+        # (its English name from the tags too: LocationIQ, which the review pages ask, gives no other, so Khiva never
+        # got its Xiva; user, 2026-12-25)
+        names = [x for n in (tags.get('name'), r.raw.get('name'), tags.get('name:en')) if n for x in _osm_names(n)]
         if _name_key(locality) not in {_name_key(x or '') for x in names}:
             continue
         names += [tags[f'name:{lang}'] for lang in NATIONAL_LANGUAGES.get(code, ()) if tags.get(f'name:{lang}')]
+        # ... and those it is also called (alt_name: "Santo Tomé de Guayana"), in Latin letters as the mapping writes
+        names += [x.strip() for x in (tags.get('alt_name') or '').split(';')
+                  if x.strip() and not any(ch.isalpha() and ord(ch) > 0x24f and not 0x1e00 <= ord(ch) <= 0x1eff
+                                           for ch in x) and ',' not in x]
         if aka := list(dict.fromkeys(x for x in names if x and x != locality)):
             return aka
     return []
@@ -14015,6 +14021,76 @@ def town_near(name, home, df=None, km=60, bare=False):
     return [town, state, home[2]]
 
 
+# the states' codes the mapping writes in countries where they are not the ISO ones (Argentina's RN is "R" there,
+# Peru's LI "LIM"): a new locality came with its state in full ("Río Negro" for Villa Catedral; user, 2026-12-25). From
+# the mapping's rows; states without a row yet as such lists usually write them (Switzerland: the codes are ISO, the
+# names OpenStreetMap's English ones)
+STATE_CODES = {
+    'Argentina': {'Buenos Aires': 'BA', 'Autonomous City of Buenos Aires': 'CABA',
+                  'Ciudad Autónoma de Buenos Aires': 'CABA', 'Catamarca': 'CA', 'Chaco': 'CH', 'Chubut': 'CHU',
+                  'Córdoba': 'CO', 'Corrientes': 'CN', 'Entre Ríos': 'ER', 'Formosa': 'FO', 'Jujuy': 'JY',
+                  'La Pampa': 'LP', 'La Rioja': 'LR', 'Mendoza': 'MZ', 'Misiones': 'MIS', 'Neuquén': 'NQ',
+                  'Río Negro': 'RN', 'Salta': 'SA', 'San Juan': 'SJ', 'San Luis': 'SL', 'Santa Cruz': 'SC',
+                  'Santa Fe': 'SF', 'Santiago del Estero': 'SE', 'Tierra del Fuego': 'TF',
+                  'Tierra del Fuego, Antarctica, and South Atlantic Islands': 'TF', 'Tucumán': 'TU'},
+    'Bolivia': {'Beni': 'BN', 'Chuquisaca': 'CH', 'Cochabamba': 'CB', 'La Paz': 'LP', 'Oruro': 'OR', 'Pando': 'PD',
+                'Potosí': 'PT', 'Santa Cruz': 'SC', 'Tarija': 'TJ'},
+    'Ecuador': {'Azuay': 'AZ', 'Bolívar': 'BO', 'Cañar': 'CN', 'Carchi': 'CR', 'Chimborazo': 'CB', 'Cotopaxi': 'CT',
+                'El Oro': 'EO', 'Esmeraldas': 'ES', 'Galápagos': 'GA', 'Guayas': 'GY', 'Imbabura': 'IM', 'Loja': 'LJ',
+                'Los Ríos': 'LR', 'Manabí': 'MN', 'Morona Santiago': 'MS', 'Napo': 'NA', 'Orellana': 'OR',
+                'Pastaza': 'PA', 'Pichincha': 'PH', 'Santa Elena': 'SE', 'Santo Domingo de los Tsáchilas': 'SD',
+                'Sucumbíos': 'SU', 'Tungurahua': 'TU', 'Zamora Chinchipe': 'ZC'},
+    'Malaysia': {'Johor': 'JHR', 'Kedah': 'KDH', 'Kelantan': 'KTN', 'Kuala Lumpur': 'KUL', 'Labuan': 'LBN',
+                 'Malacca': 'MLK', 'Melaka': 'MLK', 'Negeri Sembilan': 'NSN', 'Pahang': 'PHG', 'Penang': 'PNG',
+                 'Pulau Pinang': 'PNG', 'Perak': 'PRK', 'Perlis': 'PLS', 'Putrajaya': 'PJY', 'Sabah': 'SBH',
+                 'Sarawak': 'SWK', 'Selangor': 'SGR', 'Terengganu': 'TRG'},
+    'Mexico': {'Aguascalientes': 'AGS', 'Baja California': 'BC', 'Baja California Sur': 'BCS', 'Campeche': 'CAMP',
+               'Chiapas': 'CHIS', 'Chihuahua': 'CHIH', 'Coahuila': 'COAH', 'Coahuila de Zaragoza': 'COAH',
+               'Colima': 'COL', 'Durango': 'DGO', 'Guanajuato': 'GTO', 'Guerrero': 'GRO', 'Hidalgo': 'HGO',
+               'Jalisco': 'JAL', 'Mexico City': 'CDMX', 'Ciudad de México': 'CDMX', 'México': 'MEX',
+               'State of Mexico': 'MEX', 'Estado de México': 'MEX', 'Michoacán': 'MICH',
+               'Michoacán de Ocampo': 'MICH', 'Morelos': 'MOR', 'Nayarit': 'NAY', 'Nuevo León': 'NL', 'Oaxaca': 'OAX',
+               'Puebla': 'PUE', 'Querétaro': 'QRO', 'Quintana Roo': 'QROO', 'San Luis Potosí': 'SLP',
+               'Sinaloa': 'SIN', 'Sonora': 'SON', 'Tabasco': 'TAB', 'Tamaulipas': 'TAMPS', 'Tlaxcala': 'TLAX',
+               'Veracruz': 'VER', 'Veracruz de Ignacio de la Llave': 'VER', 'Yucatán': 'YUC', 'Zacatecas': 'ZAC'},
+    'Peru': {'Amazonas': 'AM', 'Ancash': 'AN', 'Áncash': 'AN', 'Apurímac': 'AP', 'Arequipa': 'AR', 'Ayacucho': 'AY',
+             'Cajamarca': 'CJ', 'Callao': 'CL', 'Cusco': 'CU', 'Cuzco': 'CU', 'Huancavelica': 'HV', 'Huánuco': 'HC',
+             'Ica': 'IC', 'Junín': 'JU', 'La Libertad': 'LL', 'Lambayeque': 'LB', 'Lima': 'LI',
+             'Lima Metropolitan Area': 'LI', 'Loreto': 'LO', 'Madre de Dios': 'MD', 'Moquegua': 'MQ', 'Pasco': 'PA',
+             'Piura': 'PI', 'Puno': 'PU', 'San Martín': 'SM', 'Tacna': 'TA', 'Tumbes': 'TU', 'Ucayali': 'UC'},
+    'Switzerland': {'Bern': 'BE', 'Berne': 'BE', 'Fribourg': 'FR', 'Geneva': 'GE', 'Grisons': 'GR', 'Graubünden': 'GR',
+                    'Lucerne': 'LU', 'Neuchâtel': 'NE', 'St. Gallen': 'SG', 'Saint Gallen': 'SG', 'Ticino': 'TI',
+                    'Valais': 'VS', 'Zurich': 'ZH', 'Basel-City': 'BS', 'Basel-Landschaft': 'BL'},
+    'Venezuela': {'Amazonas': 'AM', 'Anzoátegui': 'AN', 'Apure': 'AP', 'Aragua': 'AR', 'Barinas': 'BA',
+                  'Bolívar': 'BO', 'Carabobo': 'CA', 'Cojedes': 'CO', 'Capital District': 'DC',
+                  'Distrito Capital': 'DC', 'Delta Amacuro': 'DA', 'Falcón': 'FA', 'Guárico': 'GU', 'La Guaira': 'VA',
+                  'Vargas': 'VA', 'Lara': 'LA', 'Mérida': 'ME', 'Miranda': 'MI', 'Monagas': 'MO',
+                  'Nueva Esparta': 'NE', 'Portuguesa': 'PO', 'Sucre': 'SU', 'Táchira': 'TA', 'Trujillo': 'TR',
+                  'Yaracuy': 'YA', 'Zulia': 'ZU'},
+}
+
+
+def _state_key(name):
+    """A state's name without accents, case and the word for what it is ("Bolivar State", "Beni Department"); not as
+    _name_key, for which Mexico City is Mexico."""
+    name = unicodedata.normalize('NFKD', str(name)).encode('ascii', 'ignore').decode().lower()
+    return re.sub(r'\s+(?:prefecture|province|state|region|governorate|county|department)$', '',
+                  ' '.join(name.split()))
+
+
+_STATE_CODES = {country: {_state_key(name): code for name, code in codes.items()}
+                for country, codes in STATE_CODES.items()}
+
+
+def typed_state(state, rows, country):
+    """A state as given for a locality, in the code the mapping writes when its rows of the country (rows) mostly carry
+    codes: "Río Negro" is RN, "Pennsylvania" PA; anything else as it is."""
+    labels = rows['state'].dropna().astype(str)
+    if not state or len(state) <= 3 or not (labels.str.len() <= 5).mean() > 0.5:
+        return state
+    return _mapping_state(state, rows, country) or state
+
+
 def _mapping_state(osm_state, rows, country, iso=None):
     """An OpenStreetMap state ("Kanagawa Prefecture", "California") as the mapping writes it ("Kanagawa", "CA"),
     else None. iso: its ISO 3166-2 code when known ("CH-LU" for "Lucerne")."""
@@ -14022,6 +14098,8 @@ def _mapping_state(osm_state, rows, country, iso=None):
         return None
     if country == 'United States':
         return add_video.US_STATE_CODES.get(osm_state.lower())
+    if code := _STATE_CODES.get(country, {}).get(_state_key(osm_state)):
+        return code
     bare = re.sub(r'\s+(?:Prefecture|Province|State|Region|Governorate|County)$', '', osm_state)
     states = set(rows['state'].dropna().unique()) if rows is not None else set()
     known = {_name_key(s): s for s in states}
@@ -16010,11 +16088,29 @@ def mapping_locality(loc, df):
     return list(loc)
 
 
+def suggested_aka(locality, country):
+    """A new locality's other names: OpenStreetMap's (osm_aka) and its plain spellings (add_video.plain_names)."""
+    return add_video.plain_names(locality, osm_aka(locality, country))
+
+
+def aka_twin(locality, state, country, aka, df):
+    """The row of the mapping one of whose names is one of a new locality's (its own or in aka), [locality, state,
+    country] or None: "Xiva" is the mapping's Khiva (user, 2026-12-25)."""
+    keys = {_name_key(n) for n in [locality, *aka]} - {''}
+    for r in df[df['country'] == country].itertuples():
+        there = None if pd.isna(r.state) else r.state
+        if same_state(state, there) and any(_name_key(n) in keys for n in
+                                            [r.locality] + add_video._parse_flat_list_cell(r.locality_aka)):
+            return [r.locality, there, country]
+    return None
+
+
 def apply_segments(video_id, locality, state, country, segments, vehicle_type, upload_date, channel_id, near=None,
-                   at=None):
+                   at=None, aka=None):
     """Add reviewed segments to a locality through the add-video form's own submit path, so its overlap and
     value checks apply. A locality not in the mapping yet is created from the same lookups the form makes.
-    at=(lat, lon): where the reviewer put a new locality on the map. Writes the mapping file."""
+    at=(lat, lon): where the reviewer put a new locality on the map; aka: a new locality's other names as the reviewer
+    left them on the page, None for those looked up. Writes the mapping file."""
     client = add_video.app.test_client()
     new_row = None
     locality, state, country = mapping_locality([locality, state, country], add_video.load_csv(add_video.FILE_PATH))
@@ -16061,6 +16157,8 @@ def apply_segments(video_id, locality, state, country, segments, vehicle_type, u
                 if new_row['lat'] is None or new_row['lon'] is None:
                     raise ValueError(f'no coordinates found for "{locality}": check its spelling, '
                                      'or put it on the map')
+            if aka is not None:
+                new_row['locality_aka'] = f"[{','.join(aka)}]"
             row = new_row
         # the form re-saves the locality fields it shows, so send them back exactly as it would render them
         form = {k: str(row[k]) for k in LOCALITY_FIELDS}
@@ -16188,6 +16286,16 @@ tr.seg.likely td.times::after { content: ' ✓ likely'; color: #2e7d32; font-siz
 .loc-suggestions div { padding: 6px 10px; cursor: pointer; font-size: 14px; }
 .loc-suggestions div:hover { background: #f0f8ff; }
 input.t-start, input.t-end { width: 62px; font-size: 13px; padding: 2px 4px; }
+input.loc-aka { width: 260px; font-size: 13px; padding: 2px 4px; }
+.akarow { display: none; flex-basis: 100%; font-size: 13px; color: #555; }
+.akarow.open { display: block; }
+.twin { color: #b71c1c; }
+.nowbar button { padding: 4px 10px; font-size: 14px; cursor: pointer; border: 1px solid #9bb4d8; border-radius: 4px;
+                 background: #f3f6ff; font-variant-numeric: tabular-nums; }
+.nowbar button:disabled { opacity: .5; cursor: default; }
+.nowbar.phone { display: none; }
+#reviewer { display: none; margin: 0 0 6px; padding: 4px 10px; font-size: 14px; border-radius: 4px;
+            background: #fff3cd; border: 1px solid #e0a000; }
 button.small { padding: 3px 8px; font-size: 13px; cursor: pointer;
                border: 1px solid #bbb; border-radius: 3px; background: #fafafa; }
 .channel { font-size: 16px; font-weight: 600; margin-bottom: 4px; }
@@ -16240,8 +16348,13 @@ background:#fff;color:#222;font-size:13px;cursor:pointer}
   header { display: contents; }
   #player, #local-player { position: sticky; top: 0; z-index: 2; width: 100%; display: block; }
   header > div { padding: 8px 10px; background: #fff; border-bottom: 1px solid #ddd; }
-  .video, tr.seg { scroll-margin-top: calc(56.25vw + 8px); }
+  .video, tr.seg { scroll-margin-top: calc(56.25vw + 66px); }
   .keyhelp { display: none; }
+  /* the time now as the outlined segment's start or end, under the player (user, 2026-12-25) */
+  .nowbar { display: none; }
+  header > .nowbar.phone { display: flex; gap: 8px; position: sticky; top: 56.25vw; z-index: 2; padding: 6px 8px; }
+  .nowbar.phone button { flex: 1; padding: 11px 4px; font-size: 16px; }
+  input.loc-aka { width: 100%; box-sizing: border-box; }
   .clock { font-size: 16px; }
   .channel a.tohub { padding: 7px 14px; font-size: 15px; margin-bottom: 4px; }
   .chplaces { font-size: 13px; line-height: 1.6; }
@@ -16311,7 +16424,14 @@ background:#fff;color:#222;font-size:13px;cursor:pointer}
 <header>
   <div id="player"></div>
   <video id="local-player" style="display: none" controls muted playsinline></video>
+  {% macro nowbar(kind) %}<div class="nowbar {{ kind }}">
+    <button type="button" class="now-start" onclick="boundNow('start')"
+      title="the outlined segment starts at the time playing now (key A)">⇤ Start here</button>
+    <button type="button" class="now-end" onclick="boundNow('end')"
+      title="the outlined segment ends at the time playing now (key S)">End here ⇥</button></div>{% endmacro %}
+  {{ nowbar('phone') }}
   <div>
+    <div id="reviewer"></div>
     <div class="channel"><a id="to-hub" class="tohub" href="/" title="back to the hub's list of batches">← Hub</a>
     <script>// the hub: port 8770 on the TU/e network; through the tunnel this page is the hub's /b/PORT/
     document.getElementById('to-hub').href = location.pathname.startsWith('/b/') ? '/'
@@ -16337,6 +16457,7 @@ background:#fff;color:#222;font-size:13px;cursor:pointer}
       <a id="vid-yt" href="#" target="_blank" rel="noopener" title="open on YouTube here">↗</a>
       <span id="vid-copied"></span> <span id="local-note"></span></div>
     <div class="clock">Time: <span id="clock" title="click to copy">0:00</span> <span id="copied"></span></div>
+    {{ nowbar('wide') }}
     <div class="keys keyhelp">Keys for the outlined segment (the one clicked last): <b>A</b> start here ·
       <b>S</b> end here ·
       <b>D</b> whole video · <b>Q</b> day · <b>W</b> night · <b>F</b> split time here · <b>C</b> copy the time ·
@@ -16426,10 +16547,14 @@ write all approved segments to the mapping">Approve all and apply</button>
             from title" only, and "in mapping" only once changed) #}
         {%- set is_new = e.locality and e.locality | tojson in new_localities %}
         <span class="locstatus guess">{% if e.guessed %}guessed from title · {{ 'new locality: created on Apply'
-          if is_new else '✓ in the mapping' }}{% elif not e.locality %}
+          if is_new else '✓ in the mapping' ~ (' as ' ~ known_as[e.locality | tojson]
+          if e.locality | tojson in known_as else '') }}{% elif not e.locality %}
           ⚠ not set: approved segments cannot be added{% endif %}</span>
         {% if not e.segments %}<button class="drop" data-video="{{ p.video }}" data-entry="{{ ei }}"
           onclick="dropGroup(this)" title="this group has no segments: remove it">✕ remove</button>{% endif %}
+        <div class="akarow">Alternative names: <input class="loc-aka" autocomplete="off" onchange="saveAka(this)"
+          placeholder="none" title="other names of this new locality, with commas between them: saved with it in the
+mapping (locality_aka), so a video naming it by one of them finds it"> <span class="twin"></span></div>
         <div class="locrow"><div class="locmap"{% if is_new %} data-new="1"{% endif %}></div>
         {%- set shown = signs.get(p.video, {}).get(ei) %}{% if shown %}
           <div class="locsigns">{% for t, kind in shown %}
@@ -16731,6 +16856,16 @@ function activeRow() {
 }
 // the keys act on the segment clicked last (any of its buttons or boxes) while its video plays, whatever part of
 // the video is showing (user, 2026-10-11); else on the one the playback is in
+// who reviews in this browser, set on the hub for 12 h (cookie reviewer; review_hub.py): '' is Pavlo. The videos an
+// Apply adds are credited to them (user, 2026-12-25)
+function reviewer() { return (document.cookie.match(/(?:^|; )reviewer=(\\w+)/) || [])[1] || ''; }
+function showReviewer() {
+  const bar = document.getElementById('reviewer'), who = reviewer();
+  bar.style.display = who ? 'block' : 'none';
+  bar.textContent = who && `👤 Reviewing as ${who}: videos added now count as ${who}'s (change it on the hub)`;
+}
+showReviewer();
+addEventListener('focus', showReviewer);
 let clickedRow = null, clickedDuring = null;
 // (with the segment playing at the click: the outline leaves the clicked row only for another one the playback
 // reaches after it, so a click on the second segment while the first plays stays there; uJuagI7rDJg's St. John's
@@ -16786,6 +16921,13 @@ setInterval(() => {
   document.querySelectorAll('tr.split.playing').forEach(r => { if (r !== gap) r.classList.remove('playing'); });
   if (gap) gap.classList.add('playing');
   const row = gap ? null : keyRow();
+  const at = keyRow(), now = fmt(Math.floor(t || 0));
+  for (const [cls, text] of [['now-start', `⇤ Start ${now}`], ['now-end', `End ${now} ⇥`]]) {
+    document.querySelectorAll('.' + cls).forEach(b => {
+      if (b.textContent !== text) b.textContent = text;
+      b.disabled = !at || at.classList.contains('applied');
+    });
+  }
   document.querySelectorAll('tr.seg.active').forEach(r => { if (r !== row) r.classList.remove('active'); });
   if (row) row.classList.add('active');
 }, 250);
@@ -16823,6 +16965,15 @@ async function setBounds(row, start, end) {
   row.dataset.start = start;
   row.dataset.end = end;
   showBounds(row);
+}
+async function boundNow(which) {  // keys A and S as buttons, for the phone (user, 2026-12-25)
+  const row = ytReady && keyRow();
+  if (!row) return;
+  const t = Math.floor(ytPlayer.getCurrentTime());
+  await setBounds(row, which === 'start' ? t : +row.dataset.start, which === 'end' ? t : +row.dataset.end);
+  const note = document.getElementById('copied');
+  note.textContent = `segment ${fmt(+row.dataset.start)}–${fmt(+row.dataset.end)}`;
+  setTimeout(() => { note.textContent = ''; }, 2500);
 }
 function startAtSign(btn) {  // the town's first segment starts at its sign (town_sign_hint)
   const row = document.querySelector(`tr.seg[data-video="${btn.dataset.video}"][data-entry="${btn.dataset.entry}"]`);
@@ -17118,11 +17269,15 @@ async function saveLocality(el) {
   if (!res.ok) { alert((await res.json()).error); return; }
   const out = await res.json();
   if (out.merged) { reloadKeepingPlace(); return; }  // joined another group of this video with that locality
+  if (out.locality) {  // as the mapping writes it: Évora is its Evora, "Río Negro" RN (user, 2026-12-25)
+    box.querySelector('.loc-name').value = out.locality[0];
+    box.querySelector('.loc-state').value = out.locality[1] || '';
+  }
   updateApproveRest(box.closest('.video'));
   // the group's "+ new segment in …" names the locality just set, not the one the page was loaded with
   const add = document.querySelector(
     `button.newseg[data-video="${box.dataset.video}"][data-entry="${box.dataset.entry}"]:not([data-new-locality])`);
-  if (add) add.textContent = `+ new segment in ${locality}`;
+  if (add) add.textContent = `+ new segment in ${out.locality ? out.locality[0] : locality}`;
   // ... and it gets "+ new segment in a new locality" beside it, which the page draws only for a group that had a
   // locality when it was loaded: a group added with + add a locality had none (user, 2026-12-01)
   if (add && !add.parentNode.querySelector('button[data-new-locality]')) {
@@ -17160,6 +17315,45 @@ function parseLatLon(text) {
   }
   return Math.abs(lat) <= 90 && Math.abs(lon) <= 180 ? { lat, lon } : null;
 }
+// a new locality's other names, looked up and to be corrected, as the add-video form's field (user, 2026-12-25)
+async function showAka(box, isNew) {
+  const row = box.querySelector('.akarow'), input = row.querySelector('.loc-aka'), twin = row.querySelector('.twin');
+  const asked = box.dataset.akaTicket = String(+(box.dataset.akaTicket || 0) + 1);
+  row.classList.toggle('open', !!isNew);
+  if (!isNew) return;
+  input.value = ''; input.placeholder = 'looking them up…'; twin.textContent = '';
+  let out = {};
+  try {
+    out = await (await fetch('aka?' + new URLSearchParams({ locality: box.querySelector('.loc-name').value.trim(),
+      state: box.querySelector('.loc-state').value.trim(), country: box.querySelector('.loc-country').value,
+      video: box.dataset.video, entry: box.dataset.entry }))).json();
+  } catch (e) {}
+  if (box.dataset.akaTicket !== asked) return;
+  input.placeholder = 'none';
+  if (document.activeElement !== input && !input.value) input.value = (out.names || []).join(', ');
+  showTwin(box, out.twin);
+}
+function showTwin(box, loc) {  // one of its names is a row of the mapping: likely the same place
+  const twin = box.querySelector('.twin');
+  twin.textContent = '';
+  if (!loc) return;
+  const use = Object.assign(document.createElement('button'), { className: 'small', textContent: 'Use it' });
+  use.onclick = () => {
+    box.querySelector('.loc-name').value = loc[0];
+    box.querySelector('.loc-state').value = loc[1] || '';
+    saveLocality(box.querySelector('.loc-name'));
+  };
+  twin.append(`⚠ the mapping has ${loc.filter(Boolean).join(', ')} under one of these names `, use);
+}
+async function saveAka(input) {
+  const box = input.closest('.locbox');
+  const res = await fetch('aka', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ video: box.dataset.video, entry: +box.dataset.entry, names: input.value.split(',') }) });
+  const out = await res.json();
+  if (!res.ok) { alert(out.error); return; }
+  input.value = out.names.join(', ');
+  showTwin(box, out.twin);
+}
 async function showMap(box, isNew) {
   // a locality not in the mapping yet: where the add-video lookups put it, to check before Apply creates it
   const map = box.querySelector('.locmap');
@@ -17168,6 +17362,7 @@ async function showMap(box, isNew) {
   const ticket = box.dataset.mapTicket = String(+(box.dataset.mapTicket || 0) + 1);
   map.innerHTML = '';
   // (none for a locality of the mapping: user, 2026-12-08, l9ka33XBcn4)
+  showAka(box, isNew);
   if (!isNew) return;
   const q = new URLSearchParams({ locality: box.querySelector('.loc-name').value.trim(),
     state: box.querySelector('.loc-state').value.trim(), country: box.querySelector('.loc-country').value,
@@ -17563,7 +17758,8 @@ async function applyApproved(ask = true) {  // ask: Approve all asked already
   const rows = [...document.querySelectorAll('tr.seg:not(.applied)')];
   const yes = rows.filter(r => r.classList.contains('approve')).length + APPROVED_HIDDEN;
   const open = rows.filter(r => !r.classList.contains('approve') && !r.classList.contains('reject')).length;
-  if (ask && !confirm(`Write ${yes} approved segment(s) to the mapping file?` +
+  if (ask && !confirm(`Write ${yes} approved segment(s) to the mapping file` +
+                      (reviewer() ? `, new videos counted as ${reviewer()}'s?` : '?') +
                       (open ? `\n${open} undecided segment(s) stay here for later.` : ''))) return;
   await followApply(true);
 }
@@ -17574,7 +17770,8 @@ const APPLY_LOST_MS = 90000;  // no answer for this long (server restarted): giv
 async function followApply(start) {
   const btn = document.getElementById('apply');
   const ask = async method => {
-    const res = await fetch('apply', { method, cache: 'no-store' });
+    const res = await fetch(method === 'POST' ? 'apply?by=' + encodeURIComponent(reviewer()) : 'apply',
+                            { method, cache: 'no-store' });
     return await res.json();
   };
   let out = null, lost = Date.now(), why = '';
@@ -18071,8 +18268,12 @@ def review(plan_path, port=None):
         mapping = add_video.load_csv(add_video.FILE_PATH)
         shown = {tuple(e['locality']) for p in plan if p['video'] in open_videos
                  for e in p['entries'] if e.get('locality')}
-        new_localities = {json.dumps(list(loc)) for loc in shown
-                          if add_video.get_existing_locality_row(mapping, *loc)[0] is None}
+        # (as Apply will find them: Évora is the mapping's Evora [Évora], offered as new; 6TJp94A8jcQ, 2026-12-25)
+        as_mapped = {loc: mapping_locality(list(loc), mapping)[:3] for loc in shown}
+        new_localities = {json.dumps(list(loc)) for loc, there in as_mapped.items()
+                          if add_video.get_existing_locality_row(mapping, *there)[0] is None}
+        known_as = {json.dumps(list(loc)): ', '.join(x for x in there if x) for loc, there in as_mapped.items()
+                    if list(loc) != there and json.dumps(list(loc)) not in new_localities}
         # a new locality group starts in the country of the video's other groups, else the one its title names
         # ("…,Puerto Rico"), else the batch's usual one
         usual = (Counter(e['locality'][2] for p in plan for e in p.get('entries', []) if e.get('locality'))
@@ -18099,7 +18300,7 @@ def review(plan_path, port=None):
                                       video_country=video_country,
                                       state_countries=sorted(c for c, has in mapping.groupby('country')['state']
                                                              .agg(lambda x: x.notna().mean() > 0.5).items() if has),
-                                      new_localities=new_localities, waiting=len(waiting),
+                                      new_localities=new_localities, known_as=known_as, waiting=len(waiting),
                                       more=len(set(waiting) - open_videos), show_done=bool(request.args.get('done')),
                                       rejected=len(rejected), show_rejected=bool(request.args.get('rejected')),
                                       applied=len(applied - (open_videos if not request.args.get('done') else set())),
@@ -18504,8 +18705,10 @@ def review(plan_path, port=None):
         state = state or None
         if not locality or country not in COUNTRIES:
             return jsonify(error='give a locality and pick a country'), 400
-        rows = add_video.load_csv(add_video.FILE_PATH)
-        rows = rows[rows['country'] == country]
+        df = add_video.load_csv(add_video.FILE_PATH)
+        rows = df[df['country'] == country]
+        state = typed_state(state, rows, country)  # "Río Negro" is the mapping's RN (vxYE5JOLn-8; user, 2026-12-25)
+        locality, state, country = mapping_locality([locality, state, country], df)
         if not state and len(rows) and rows['state'].notna().mean() > 0.5:
             # without it Apply would make a second Northampton next to Northampton, MA
             return jsonify(error=f'give the state too: the mapping writes one for {country} (e.g. PA)'), 400
@@ -18535,9 +18738,43 @@ def review(plan_path, port=None):
         e.pop('at', None)
         if at:
             e['at'] = at
+        # ... and so do the other names written for it
+        aka = next((o['aka'] for q in plan for o in q.get('entries', []) if o is not e and 'aka' in o
+                    and o.get('locality') == e['locality']), None)
+        e.pop('aka', None)
+        if aka is not None:
+            e['aka'] = aka
         save(plan)
         idx, _ = add_video.get_existing_locality_row(add_video.load_csv(add_video.FILE_PATH), locality, state, country)
-        return jsonify(ok=True, new=idx is None)
+        return jsonify(ok=True, new=idx is None, locality=e['locality'])
+
+    aka_found = {}  # (locality, country) -> its other names as looked up (an empty answer may be a failed lookup)
+
+    @app.route('/aka', methods=['GET', 'POST'])
+    def other_names():
+        """The other names of a new locality: GET as the reviewer left them, else looked up as Apply does; POST keeps
+        them, for every group of the plan with that locality. Both with the mapping's row of such a name."""
+        d = request.get_json() if request.method == 'POST' else request.args
+        plan, entry = load(), int(d.get('entry', -1))
+        p = next((p for p in plan if p['video'] == d.get('video') and 'entries' in p), None)
+        e = p['entries'][entry] if p and 0 <= entry < len(p['entries']) else {}
+        if request.method == 'POST':
+            loc = e.get('locality')
+            if not loc:
+                return jsonify(error=stale), 409
+            # (no list signs: the mapping writes them as [a,b])
+            names = [' '.join(re.sub(r'[\[\],"]', ' ', str(n)).split()) for n in d.get('names', [])]
+            names = list(dict.fromkeys(n for n in names if n and n != loc[0]))
+            for o in (o for q in plan for o in q.get('entries', []) if o.get('locality') == loc):
+                o['aka'] = names
+            save(plan)
+        else:
+            loc = [d.get('locality', '').strip(), d.get('state', '').strip() or None, d.get('country', '')]
+            names = e.get('aka') if e.get('locality') == loc else None
+            if names is None and loc[0] and loc[2]:
+                names = aka_found.get((loc[0], loc[2])) or suggested_aka(loc[0], loc[2])
+                aka_found[loc[0], loc[2]] = names
+        return jsonify(names=names or [], twin=aka_twin(*loc, names or [], add_video.load_csv(add_video.FILE_PATH)))
 
     @app.route('/night', methods=['POST'])
     def night():
@@ -18773,13 +19010,14 @@ def review(plan_path, port=None):
         if request.method == 'POST' and applying.acquire(blocking=False):
             apply_state.clear()
             apply_state.update(running=True, done=0, total=0)
-            threading.Thread(target=run_apply).start()  # (no daemon: the page's exit waits for it)
+            by = request.args.get('by', '')  # who reviews, when not Pavlo (reviewer() on the page)
+            threading.Thread(target=run_apply, args=(by,)).start()  # (no daemon: the page's exit waits for it)
         return jsonify(apply_state)
 
-    def run_apply():
+    def run_apply(by):
         log = []
         try:
-            apply_all(log)
+            apply_all(log, by)
             result = {'log': log or ['nothing to add']}
         except Exception as ex:  # an answer either way, or the page waits for ever
             log.append(f'stopped: {ex}')
@@ -18787,12 +19025,12 @@ def review(plan_path, port=None):
         apply_state.update(result, running=False)
         applying.release()
 
-    def apply_all(log):
+    def apply_all(log, by):
         # held to the end, so the hub stops this page only between Applies (apply_lock_path); it waits here only
         # while the hub is stopping the page
         with open(apply_lock_path(plan_path), 'w') as busy:
             fcntl.flock(busy, fcntl.LOCK_EX)
-            _apply(load(), log)
+            _apply(load(), log, by)
             # a group added and never used would keep its video on the page with nothing to decide (5f3r-Q3Wtrc);
             # and the rejections are done: off the page from now on, as the applied ones
             with plan_lock(plan_path):
@@ -18806,7 +19044,11 @@ def review(plan_path, port=None):
                                     seg['done'] = True
                 save(plan)
 
-    def _apply(plan, log):
+    def _apply(plan, log, by):
+        from utils.analytics import contributors  # (here: the workers have no utils/)
+        by = by if by in contributors.REVIEWERS else None
+        with open(add_video.FILE_PATH, encoding='utf-8') as f:
+            before = contributors.video_ids(f.read()) if by else set()  # another segment of a video is no new video
         apply_state['total'] = sum(s.get('decision') == 'approve' and not s.get('applied') for p in plan
                                    for e in p.get('entries', []) if e.get('locality') for s in e['segments'])
         for p in plan:
@@ -18832,10 +19074,12 @@ def review(plan_path, port=None):
                             raise RuntimeError('OpenStreetMap did not answer (too many requests or no connection); '
                                                'press Apply again in a few minutes, or put the locality on the map')
                         apply_segments(p['video'], *e['locality'], [s], p['vehicle_type'],
-                                       p['upload_date'], p['channel_id'], near, e.get('at'))
+                                       p['upload_date'], p['channel_id'], near, e.get('at'), e.get('aka'))
                     except Exception as ex:
                         log.append(f"{p['video']} {s['start']}-{s['end']}: not added: {ex}")
                         continue
+                    if by and p['video'] not in before:
+                        contributors.note_reviewer(p['video'], by)
                     # recorded after every segment, so a failure part way never re-applies one
                     if not mark_applied(p['video'], e['locality'], s):
                         log.append(f"{p['video']} {s['start']}-{s['end']}: added, but changed on the page meanwhile: "
