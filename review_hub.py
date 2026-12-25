@@ -28,9 +28,11 @@ import pandas as pd
 from flask import Flask, jsonify, redirect, render_template_string, request
 
 import add_video
+import common
 import propose_segments as ps
 import run_channels as rc
 import sync_workers
+from utils.analytics import contributors
 
 PORT = 8770
 HOST = os.environ.get('REVIEW_HOST', '127.0.0.1')  # 0.0.0.0: reachable from other machines (the review pages too)
@@ -52,6 +54,10 @@ a.b .rc{display:block;margin-top:3px;color:#8a4b00;font-size:13px}
 a.b .wt{display:block;margin-top:3px;color:#5a5a5a;font-size:13px}
 .n{font-weight:600}.s{color:#666}.done{color:#999}
 p.ok{color:#888;margin:2px 0;font-size:13px}
+#who{margin:4px 0 8px;font-size:14px;color:#555}#who.other{padding:6px 10px;border:1px solid #e0a000;border-radius:6px;
+ background:#fff3cd;color:#222}
+#who button{padding:4px 12px;font-size:14px;border:1px solid #bbb;border-radius:14px;background:#fff;color:#222;
+ cursor:pointer}#who button.on{background:#007bff;border-color:#007bff;color:#fff}
 table.days{border-collapse:collapse;margin:8px 0 14px;font-size:14px;width:100%;font-variant-numeric:tabular-nums}
 table.days td,table.days th{padding:5px 10px;text-align:right}
 table.days th{font-weight:600;color:#555;border-bottom:2px solid #ccc}
@@ -89,6 +95,7 @@ background:#fff;color:#222;font-size:13px;cursor:pointer}
 @media (max-width:600px){
 body{margin:10px 10px 56px;font-size:16px}h2{font-size:19px;margin:8px 0}
 a.b{flex-direction:column;gap:4px;padding:12px;margin:6px 0}a.b>span:last-child{color:#555;font-size:14px}
+#who button{padding:9px 14px;font-size:16px}#who .s{display:block;margin-top:4px}
 .acts{flex-direction:column}button.g{padding:13px 8px;font-size:16px;white-space:normal}
 p.ok,p.load{font-size:14px;line-height:1.5}
 table.days{font-size:13px}table.days td,table.days th{padding:4px 5px}table.days td.bar{display:none}
@@ -137,6 +144,27 @@ function goPort(p) {
 }
 </script></head><body>
 <h2>🚙 Batches to review <span class="s">({{ batches|sum(attribute="waiting") }} videos)</span></h2>
+<p id="who">Reviewing as {% for w in reviewers %}<button type="button" data-who="{{ w if not loop.first }}"
+ onclick="setReviewer(this.dataset.who)">{{ w }}</button> {% endfor %}<span class="s"></span></p>
+<script>
+// who reviews in this browser (user, 2026-12-25): videos added while it is on count as theirs, in the table below and
+// in the dataset's credits (review pages' Apply, the add_video form). A cookie of 12 h, so a forgotten one ends by
+// itself; none is Pavlo. For all crowd-* pages: the add_video form has a name of its own through the tunnel
+const reviewer = () => (document.cookie.match(/(?:^|; )reviewer=(\\w+)/) || [])[1] || '';
+function setReviewer(who) {
+  const domain = /[.]mobility-squad[.]com$/.test(location.hostname) ? '; domain=mobility-squad.com' : '';
+  document.cookie = `reviewer=${who}; path=/; max-age=${who ? 43200 : 0}; SameSite=Lax${domain}`;
+  showReviewer();
+}
+function showReviewer() {
+  const who = reviewer(), line = document.getElementById('who');
+  line.classList.toggle('other', !!who);
+  line.querySelectorAll('button').forEach(b => b.classList.toggle('on', b.dataset.who === who));
+  line.querySelector('.s').textContent = who ? `videos added in this browser count as ${who}'s, for 12 hours` : '';
+}
+showReviewer();
+addEventListener('focus', showReviewer);
+</script>
 <p class="ok"><a href="#" onclick="goPort(8771);return false">Pipeline status</a>:
  what each worker does, queues, channels ·
  <a href="#" onclick="goPort(8772);return false">Dataset figures</a>: the README's statistics and figures with
@@ -473,7 +501,8 @@ def index():
     # next"); a batch for later stays last, one being analysed again just before it
     batches.sort(key=lambda b: (b['name'] in later, b['name'] in waits, -rechecked.get(b['name'], (0,))[0]))
     return render_template_string(PAGE, batches=batches, done=done, health=health, machines=shown,
-                                  cookies=cookies, unapplied=unapplied, added=load_added(), hm=day_time)
+                                  cookies=cookies, unapplied=unapplied, added=load_added(), hm=day_time,
+                                  reviewers=(contributors.MAIN, *contributors.REVIEWERS))
 
 
 # batches whose open videos were offered again after a fix ({batch: {"videos": [...], "why": "..."}}; user,
@@ -956,6 +985,12 @@ def renumber_ids(df):
     return changed
 
 
+def reviewers_file():
+    """[the file saying which videos Shadab or Olena added here (contributors.note_reviewer)], [] before the first."""
+    name = os.path.relpath(contributors.REVIEWERS_FILE, common.root_dir)
+    return [name] if os.path.exists(contributors.REVIEWERS_FILE) else []
+
+
 def push_mapping(title='Update mapping.csv: reviewed batches', extra=()):
     """mapping.csv as it is here, with what reached GitHub meanwhile taken in first, pushed to GitHub with the files
     extra (the traffic index job: its log). Returns a message."""
@@ -972,7 +1007,7 @@ def push_mapping(title='Update mapping.csv: reviewed batches', extra=()):
         if renumber_ids(df) or pulled:
             add_video.save_csv(df, add_video.FILE_PATH)
         body = mapping_changes()
-        commit = commit_to_github([MAPPING, *extra], title + (f'\n\n{body}' if body else ''))
+        commit = commit_to_github([MAPPING, *extra, *reviewers_file()], title + (f'\n\n{body}' if body else ''))
     first = f'From GitHub first: {"; ".join(pulled[:10])}{" …" if len(pulled) > 10 else ""}. ' if pulled else ''
     return first + (f'Pushed the mapping to GitHub (commit {commit[:8]}).' if commit else
                     'Nothing to push: GitHub has this mapping already.')
@@ -1012,7 +1047,8 @@ def merge_mapping_files():
             shutil.copyfile(add_video.FILE_PATH, name)
         what = f'{len(added)} new videos from ' + ', '.join(names) if added else 'no new videos in ' + ', '.join(names)
         body = mapping_changes()
-        commit = commit_to_github([MAPPING, *names], f'Update mapping.csv: {what}; ' + ', '.join(names)
+        commit = commit_to_github([MAPPING, *names, *reviewers_file()],
+                                  f'Update mapping.csv: {what}; ' + ', '.join(names)
                                   + ' to match it' + (f'\n\n{body}' if body else ''))
     return ((f'From GitHub first: {"; ".join(pulled[:10])}{" …" if len(pulled) > 10 else ""}. ' if pulled else '')
             + f'Merged {what}' + (': ' + ', '.join(added[:20]) + (' …' if len(added) > 20 else '') if added else '')
