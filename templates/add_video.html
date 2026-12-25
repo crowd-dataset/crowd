@@ -360,6 +360,14 @@ background:#fff;color:#222;font-size:13px;cursor:pointer}
 </script>
 </head>
 <body>
+<div id="reviewer" style="display:none;margin:8px;padding:6px 10px;border:1px solid #e0a000;border-radius:4px;
+background:#fff3cd;color:#222"></div>
+<script>// who adds videos in this browser, set on the review hub (cookie reviewer; review_hub.py)
+(function () {
+  const who = (document.cookie.match(/(?:^|; )reviewer=(\w+)/) || [])[1], bar = document.getElementById('reviewer');
+  if (who) { bar.style.display = 'block'; bar.textContent = `👤 Videos saved now count as ${who}'s (change it on the hub)`; }
+})();
+</script>
     <div class="container">
         <div class="left">
             <form method="POST">
