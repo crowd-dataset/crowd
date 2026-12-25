@@ -28,7 +28,7 @@ PLANS = str(Path(__file__).resolve().parent.parent / '_output/proposals')  # the
 MAPPING = str(Path(__file__).resolve().parent.parent / 'mapping.csv')  # the one the review pages on mini apply to
 FORM_MAPPING = str(Path(__file__).resolve().parent.parent / 'mapping-pavlo.csv')  # the add_video form's on mini
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from utils.analytics.contributors import MAIN, video_ids  # noqa: E402  (mapping.csv's: Pavlo)
+from utils.analytics.contributors import MAIN, reviewers, video_ids  # noqa: E402  (mapping.csv's: Pavlo)
 
 
 def applied_times(plans=PLANS):
@@ -66,6 +66,7 @@ def build(work=WORK, out=OUT, today=None, plans=PLANS, mapping=MAPPING, form_map
     applied = applied_times(plans)
     counts = collections.defaultdict(collections.Counter)  # day -> who -> videos
     known = set()
+    others = reviewers()  # videos Shadab or Olena added on the hub, in Pavlo's files too (user, 2026-12-25)
     contributors = os.path.join(work, 'analysis_data', 'video_contributors.csv')
     with open(contributors, newline='', encoding='utf-8') as f:
         for r in csv.DictReader(f):
@@ -74,7 +75,8 @@ def build(work=WORK, out=OUT, today=None, plans=PLANS, mapping=MAPPING, form_map
             # a later Apply is another segment of a video added before
             day = datetime.fromtimestamp(min(added, applied.get(r['video'], added))).date().isoformat()
             if day in days:
-                counts[day][r['contributor']] += 1
+                who = r['contributor']
+                counts[day][others.get(r['video'], who) if who == MAIN else who] += 1
     # added since analysis.py last made video_contributors.csv: the day's reviews before the next night (user,
     # 2026-12-08: "Tue 8 Dec (so far) shows nothing"): the videos of MAPPING it lacks, on the day of their first Apply
     # or form save, or else (applied before Applies had a time again, 2026-12-08) the day it was made; and form saves
@@ -105,7 +107,7 @@ def build(work=WORK, out=OUT, today=None, plans=PLANS, mapping=MAPPING, form_map
     for video in new:
         day = datetime.fromtimestamp(applied[video]).date().isoformat() if video in applied else made
         if day in days:
-            counts[day][MAIN] += 1
+            counts[day][others.get(video, MAIN)] += 1
     total = sum(counts.values(), collections.Counter())
     data = dict(built=time.time(), people=[who for who, _ in total.most_common()],
                 days=[dict(day=d, counts=dict(counts[d])) for d in days], lost=lost)
