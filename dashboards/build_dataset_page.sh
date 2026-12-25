@@ -12,9 +12,10 @@ W=$HOME/dataset-page/work; mkdir -p $W
 rsync -a --delete --exclude .git --exclude _output --exclude videos --exclude '*.pt' --exclude secret \
   --exclude cookies.txt --exclude config --exclude '__pycache__' --exclude 'mapping-*.csv' "$REPO/" $W/ || exit 1
 # the code, README and detection counts (analysis_data/detection_counts.csv.gz: the YOLO tables and figures) from GitHub's main,
-# which the review repo does not pull; only the mapping stays the review repo's (the Action ignores mapping-NAME too)
+# which the review repo does not pull; only the mapping stays the review repo's (the Action ignores mapping-NAME too),
+# with who added its videos on the hub when not Pavlo (analysis_data/video_reviewers.csv; 2026-12-25)
 git -C "$REPO" fetch -q origin && git -C "$REPO" archive origin/main | \
-  tar -xf - -C $W --exclude mapping.csv --exclude 'mapping-*.csv' || exit 1
+  tar -xf - -C $W --exclude mapping.csv --exclude 'mapping-*.csv' --exclude '*video_reviewers.csv' || exit 1
 # the history, for the credits of new videos (utils/analytics/contributors.py): the copy as a repository at GitHub's
 # main, sharing the review repo's objects; only the unpushed reviews in mapping.csv show as changes
 [ -d $W/.git ] || { git init -q $W && echo "$REPO/.git/objects" > $W/.git/objects/info/alternates; }
