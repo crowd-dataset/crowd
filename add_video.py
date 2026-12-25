@@ -929,14 +929,9 @@ def accented_names(locality, iso2_code, data, lat, lon):
     return names[:1]
 
 
-def new_locality_row(locality, state, country, locality_aka=None, near=None, at=None):
-    """Row values for a locality not yet in the mapping, looked up from the web services. near=(lat, lon): where
-    the locality is known to be (footage filmed there); a lookup by name landing farther away found a namesake
-    (Butler Township, PA in Butler County for the one near Hazleton), so near is used instead. at=(lat, lon):
-    where the reviewer put it on the map, used as is. A name with accents also gets its plain spelling as an
-    alternative name (Guánica: Guanica), and one in plain letters its spelling with accents (accented_names)."""
-    aka = [a.strip() for a in (locality_aka[1:-1].split(',') if isinstance(locality_aka, str)
-                               else locality_aka or []) if a.strip()]
+def plain_names(locality, aka):
+    """A locality's other names aka with its plain spellings added."""
+    aka = list(aka)
     # letters that are no letter plus accent come apart by hand: Đồng Lê is Dong Le, Lee’s Summit Lee's Summit
     # (both were left without a plain name; user, 2026-10-17)
     plain = _plain_name(locality)
@@ -947,6 +942,17 @@ def new_locality_row(locality, state, country, locality_aka=None, near=None, at=
         spaced = ' '.join(name.replace('-', ' ').split())
         if spaced != name and spaced != locality and spaced not in aka:
             aka.append(spaced)
+    return aka
+
+
+def new_locality_row(locality, state, country, locality_aka=None, near=None, at=None):
+    """Row values for a locality not yet in the mapping, looked up from the web services. near=(lat, lon): where
+    the locality is known to be (footage filmed there); a lookup by name landing farther away found a namesake
+    (Butler Township, PA in Butler County for the one near Hazleton), so near is used instead. at=(lat, lon):
+    where the reviewer put it on the map, used as is. A name with accents also gets its plain spelling as an
+    alternative name (Guánica: Guanica), and one in plain letters its spelling with accents (accented_names)."""
+    aka = plain_names(locality, [a.strip() for a in (locality_aka[1:-1].split(',') if isinstance(locality_aka, str)
+                                                     else locality_aka or []) if a.strip()])
     country_corrected = common.correct_country(country)
     iso2_code = common.get_iso2_country_code(country_corrected)
     iso3_code = common.get_iso3_country_code(country_corrected)
@@ -1021,7 +1027,9 @@ def new_locality_row(locality, state, country, locality_aka=None, near=None, at=
 FORM_ADDED = os.path.join(common.root_dir, '_output', 'proposals', 'form_added.json')
 
 
-def note_added(video_id):
+def note_added(video_id, by=None):
+    """Note when a video was first saved here and, when saved by another reviewer than Pavlo (by: the reviewer the
+    hub's switch set in this browser; user, 2026-12-25), that it is theirs."""
     if not LOCK_SAVES or not video_id:  # only the form on its own; its save holds the file's lock
         return
     try:
@@ -1030,6 +1038,15 @@ def note_added(video_id):
     except (OSError, ValueError):
         added = {}
     if video_id not in added:
+        from utils.analytics import contributors  # (here: the workers have no utils/)
+        if by in contributors.REVIEWERS:
+            try:
+                with open(os.path.join(common.root_dir, 'mapping.csv'), encoding='utf-8') as f:
+                    known = video_id in contributors.video_ids(f.read())
+            except OSError:
+                known = False
+            if not known:
+                contributors.note_reviewer(video_id, by)
         added[video_id] = time.time()
         os.makedirs(os.path.dirname(FORM_ADDED), exist_ok=True)
         with open(FORM_ADDED + '.tmp', 'w') as f:
@@ -1654,7 +1671,7 @@ def _form():
                         time_of_day_video = [int(x) for x in time_of_day]
 
                     save_csv(df, FILE_PATH)
-                    note_added(video_id)
+                    note_added(video_id, request.cookies.get('reviewer'))
                     message = "Video added or updated successfully."
                     if global_note_for_display:
                         message = message + " " + global_note_for_display
