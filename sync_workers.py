@@ -8,6 +8,7 @@ that the plan here does not have yet: decisions made here are never overwritten.
 goes into channels.json here, which the review hub and the sheet updates read; then the mapping as reviewed here
 goes to each worker, so its locality guesses and its skipping of videos already in the mapping are up to date.
 """
+import glob
 import hashlib
 import json
 import os
@@ -89,6 +90,22 @@ def fingerprint(p):
                                    sort_keys=True).encode()).hexdigest()
 
 
+# batches of videos searched for by place, not by channel (user, 2026-12-25: their channels are queued in full too)
+SEARCHED = ('rare-', 'cities-')
+
+
+def searched_videos():
+    """{video: batch} of the videos the batches of searched drives offer or offered (SEARCHED): a worker going
+    through their whole channel knows only the mapping, and would offer again those rejected or still open there."""
+    out = {}
+    for path in glob.glob(os.path.join(rc.ROOT, '*', 'plan.json')):
+        batch = os.path.basename(os.path.dirname(path))
+        if batch.startswith(SEARCHED):
+            with open(path) as f:
+                out.update((p['video'], batch) for p in json.load(f) if 'entries' in p)
+    return out
+
+
 def merge_plan(name, remote_plan):
     """Add the worker's videos that this plan lacks (or has only as failed downloads). Returns how many."""
     path = os.path.join(rc.ROOT, name, 'plan.json')
@@ -103,13 +120,19 @@ def merge_plan(name, remote_plan):
     except (OSError, ValueError):
         seen = None
     added = moved = 0
+    searched = {} if name.startswith(SEARCHED) else searched_videos()
     with ps.plan_lock(path):
         local = json.load(open(path)) if os.path.exists(path) else []
         index = {p['video']: i for i, p in enumerate(local)}
         for p in remote_plan:
             i = index.get(p['video'])
             changed_there = seen is not None and seen.get(p['video']) != fingerprint(p)
-            if i is None:
+            if p['video'] in searched and 'entries' in p and (i is None or 'entries' not in local[i]):
+                if i is None:  # offered already, in the batch of searched drives
+                    local.append({k: v for k, v in p.items() if k != 'entries'}
+                                 | {'exclude': f"offered in the batch {searched[p['video']]}"})
+                    moved += 1
+            elif i is None:
                 local.append(p)
                 added += 1
             elif 'entries' in p and (str(local[i].get('exclude', '')).startswith('could not analyse')
