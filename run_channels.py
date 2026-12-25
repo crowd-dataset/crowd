@@ -193,6 +193,21 @@ def ours(url, status):
     return status.get(url, '') in OURS or PROCESSED_BY.get(url) == WHO
 
 
+def refresh_rounds(state):
+    """The refresh entries of state (deferred ones aside), one a channel, one in progress first: a channel fetched in
+    two rounds has two entries (queue_key), and both wrote the sheet: annabawebtv, in progress on mini and its light
+    round rejected on lin4080, had row 1066 go from Processing to Processed and back every 10 min (user,
+    2026-12-25)."""
+    first = {'processing': 0, 'to review': 1, 'reviewed': 1, 'rejected': 2}
+    found = {}
+    for c in state.values():
+        url = c.get('url')
+        if c.get('refresh') and not c.get('deferred') and url and (
+                url not in found or first.get(c['status'], 3) < first.get(found[url]['status'], 3)):
+            found[url] = c
+    return list(found.values())
+
+
 def write_sheet_todo(state, sheet):
     """The status (column B) and Processed by (column E) the sheet should show for the channels worked on here
     and does not yet, in SHEET_TODO."""
@@ -211,14 +226,13 @@ def write_sheet_todo(state, sheet):
     todo += [{'row': rows.get(c['url']), 'url': c['url'], 'status': want[c['status']], 'by': WHO,
               'comment': c.get('comment') or 'from the subscriptions',
               'country': c.get('country') or new[c['url']].get('country', '')}
-             for c in state.values() if c.get('refresh') and not c.get('deferred') and c.get('url') in new
-             and c['status'] in want
+             for c in refresh_rounds(state) if c['url'] in new and c['status'] in want
              and (status.get(c['url']) != want[c['status']] or PROCESSED_BY.get(c['url'], '') != WHO)]
     # a row added from the mapping, left blank until checked: "Processing" once a machine here takes its new
     # uploads, so Olena leaves it, then "Processed" (the review's rejections too: the channel is checked)
     others, checked = others_channels(), {**want, 'rejected': 'Processed'}
     todo += [{'row': now_at[c['url']], 'url': c['url'], 'status': checked[c['status']], 'by': WHO, 'comment': ''}
-             for c in state.values() if c.get('refresh') and not c.get('deferred') and c.get('url') in now_at
+             for c in refresh_rounds(state) if c['url'] in now_at
              and from_mapping(c['url']) and c['status'] in checked and ours(c['url'], status)
              and not theirs(c['url'], others)
              and (status.get(c['url']) != checked[c['status']] or PROCESSED_BY.get(c['url'], '') != WHO)]
