@@ -1599,7 +1599,11 @@ PANO_SURE = 0.6
 # "360°:" too: no word boundary after "°" before a colon (cDhMwe48JsY, "Lebanon Roads in 360°: Baalbeck"; user,
 # 2026-10-25)
 PANO_TITLE = re.compile(r"(?i)(?:^|\W)360\s*(?:°|º|˚|degrees?|deg|vr|video|view|cam(?:era)?)(?!\w)|^\W*360\b(?!\s*p\b)"
-                        r"|\b360\s*\+\s*vr\b|\bvr\s*360\b|#360\w*")
+                        r"|\b360\s*\+\s*vr\b|\bvr\s*360\b|#360\w*"
+                        # "Virtual Reality Palau. A 360 drive through downtown Koror" (tRnoeUvtS6U; user, 2026-12-25:
+                        # "don't add 360 videos"), "360 градусов", "360도로 보기 VR"; of 5 more such titles all were
+                        # rejected ("Omni X800 4K 360", a dash cam, was approved)
+                        r"|\b360[- ]?(?:driv(?:e|ing)\b|градус|도|gradi\b|grados\b)|\bvirtual reality\b")
 
 
 def pano_view(sheet_path, meta):
@@ -3146,7 +3150,25 @@ HIGHWAY_GAP_S = 600  # a piece up to this long between rural/highway stretches o
 # ... also a title naming a road by its number, "A4", "A35", "E531" (bB9u_pZb2bw, "Strasbourg - A4 onto A35 City
 # Centre": 9:44-10:41 between highway stretches; user, 2026-11-26: just highway driving): of 18 such reviewed pieces
 # all were rejected
-ROAD_NUMBER = re.compile(r'(?<![\w-])[AE]-?\d{1,3}(?![\w-])')
+# (its own name: as ROAD_NUMBER a later pattern of that name replaced it, so the rule never ran for "Via: A27, A1";
+# user, 2026-12-25: "all of it was highway driving except for short stretches in the start and end")
+AE_ROAD = re.compile(r'(?<![\w-])[AE]-?\d{1,3}(?![\w-])')
+# a title whose drive is on motorways only, by the roads it lists ("Hilversum 》Zaandam Via: A27,A1,A10,A8 en A7.",
+# ck6aT1QnSJ4) or from ramp to junction to exit ("A28 Toerit Soesterberg 》A1 Knooppunt Hoevelaken", Dutch, no N road
+# named): the towns it passes are seen from the motorway only. Of reviewed such titles all 52 stretches in towns on the
+# way were rejected (47 of the first kind), of those in its first and last town 16 of 49 approved
+MOTORWAYS_VIA = re.compile(r'(?i)\bvia:?\s*[AE]-?\d{1,3}(?:\s*(?:,|/|&|\+|en|and|et|und|y|e)\s*[AE]-?\d{1,3})*'
+                           r'\s*(?:[.(]|$)')
+RAMP_WORD = re.compile(r'(?i)\b(?:knooppunt|toerit|afrit)\b')
+
+
+def motorways_only_title(title):
+    """Whether a title's drive is on motorways only (MOTORWAYS_VIA, RAMP_WORD)."""
+    title = title or ''
+    return bool(MOTORWAYS_VIA.search(title) or RAMP_WORD.search(title) and AE_ROAD.search(title)
+                and not re.search(r'(?<![\w-])N\d', title))
+
+
 DRIVER_GAP_S = 600  # footage between two camera-on-the-driver stretches up to this long is the driver too
 DRIVER_CUT_SHARE = 0.2  # face frames in a minute from which a camera on the driver is cut, not only noted
 WAIT_S, WAITS_PER_HOUR = 20, 3  # few waits at lights: see propose
@@ -8447,7 +8469,11 @@ NOT_PLACE = {'around', 'across', 'through', 'along', 'near', 'inside',
              # "Let's" in a description is no San Diego (CGwuQYmG0JY)
              'let', 'lets', "let's", 'let’s', 'join', 'watch', 'enjoy', 'come',
              # "| No Music" ends every title of some channels: "Music, California" was San Diego (0iaHhzw0VhQ)
-             'music', 'commentary', 'narration', 'talking'} | DEMONYMS | CONTINENTS
+             'music', 'commentary', 'narration', 'talking',
+             # "HVALA ŠTO GLEDATE" ("thanks for watching") was Hvala by Kobarid, Slovenia, for 7 drives in Belgrade
+             # (Ft7RCBob27Y, vlogzillavibes; user, 2026-12-25)
+             'hvala', 'хвала', 'спасибо', 'дякую', 'gracias', 'obrigado', 'obrigada', 'merci', 'danke', 'grazie',
+             'bedankt', 'dziękuję', 'teşekkürler', 'mulțumesc'} | DEMONYMS | CONTINENTS
 # Italian ones too ("Madonna della Corona", sFkpN_MHn34; not "di": Indonesian for "in", "Berkendara di Kota Malang")
 PLACE_JOINERS = {'al', 'el', 'de', 'del', 'la', 'le', 'of', 'the', 'bin', 'bu', 'van', 'von', 'da', 'do', 'dos',
                  'della', 'delle', 'dello', 'degli', 'dei',
@@ -12297,6 +12323,14 @@ def split_route(p, df, home=None, sig_path=None, everywhere=None):
         if left:
             p['note'] = (f"{p.get('note') or ''}; towns on the way left out ({', '.join(left)}): no signal tells "
                          'their streets from the highway').lstrip('; ')
+    # ... nor in a title of motorways only (no A road of the United Kingdom, which goes through towns)
+    elif len(named) > 2 and motorways_only_title(p.get('title')) and named[0][2] != 'United Kingdom':
+        ends = {named[0], named[-1]}
+        left = sorted({e['locality'][0] for e in p['entries'] if tuple(e['locality']) not in ends})
+        p['entries'] = [e for e in p['entries'] if tuple(e['locality']) in ends]
+        if left:
+            p['note'] = (f"{p.get('note') or ''}; towns on the way left out ({', '.join(left)}): the title names "
+                         'motorways only').lstrip('; ')
     if not p['entries']:
         p.pop('entries')
         p['exclude'] = 'rural driving: the footage is between towns'
@@ -15039,7 +15073,7 @@ def process_channel(url, country, out_dir, pause_s=15, limit=None, download=True
             # the rural and highway checks and a GPS overlay find (user, 2026-10-11: uVHGEdTyAXk, Galt to Tulare)
             if hit := (HIGHWAY_TITLE.search(title_text(meta['title']))
                        or (motorway_title(meta['title']) and MOTORWAY_TITLE.search(meta['title']))
-                       or ROAD_NUMBER.search(meta['title'])):
+                       or AE_ROAD.search(meta['title'])):
                 notes.append(f"the title mentions '{hit.group(0)}': check that only driving through towns is left")
                 # ... and a short piece between two rural or highway stretches is no town on the way (1Rz63qdJN38
                 # 17:21-20:08; user, 2026-10-16): in reviewed videos with a highway title, of 31 such pieces up to
