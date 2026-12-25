@@ -10,6 +10,7 @@ so batches appear while run_channels.py adds videos and drop off once everything
 "Push the mapping" commits mapping.csv as it is here onto GitHub's main and pushes it.
 """
 import contextlib
+import glob
 import fcntl
 import io
 import json
@@ -51,6 +52,8 @@ a.b{display:flex;justify-content:space-between;padding:12px 16px;margin:8px 0;bo
  border-radius:8px;text-decoration:none;color:inherit}
 a.b:hover{background:#f3f6ff;border-color:#68f}
 a.b .rc{display:block;margin-top:3px;color:#8a4b00;font-size:13px}
+a.b .hold{display:block;margin-top:3px;font-size:13px;color:#5a5a5a}a.b .hold:empty{display:none}
+a.b.held{opacity:.6}a.b.held .hold{color:#b71c1c;font-weight:600}
 a.b .wt{display:block;margin-top:3px;color:#5a5a5a;font-size:13px}
 .n{font-weight:600}.s{color:#666}.done{color:#999}
 p.ok{color:#888;margin:2px 0;font-size:13px}
@@ -156,6 +159,7 @@ function setReviewer(who) {
   const domain = /[.]mobility-squad[.]com$/.test(location.hostname) ? '; domain=mobility-squad.com' : '';
   document.cookie = `reviewer=${who}; path=/; max-age=${who ? 43200 : 0}; SameSite=Lax${domain}`;
   showReviewer();
+  showHolds();
 }
 function showReviewer() {
   const who = reviewer(), line = document.getElementById('who');
@@ -165,6 +169,19 @@ function showReviewer() {
 }
 showReviewer();
 addEventListener('focus', showReviewer);
+// the batches a reviewer has open now (ps.batch_holder): another's are locked for this one (user, 2026-12-25)
+async function showHolds() {
+  let holds;
+  try { holds = await (await fetch('/holds')).json(); } catch (e) { return; }
+  const me = reviewer() || document.querySelector('#who button').textContent;
+  document.querySelectorAll('.hold').forEach(x => {
+    const h = holds[x.dataset.name];
+    x.textContent = !h ? '' : h.who === me ? '👤 you have it open' : `🔒 ${h.who} is reviewing it`;
+    x.closest('a').classList.toggle('held', !!h && h.who !== me);
+  });
+}
+addEventListener('DOMContentLoaded', showHolds);
+addEventListener('focus', showHolds);
 </script>
 <p class="ok"><a href="#" onclick="goPort(8771);return false">Pipeline status</a>:
  what each worker does, queues, channels ·
@@ -190,6 +207,7 @@ addEventListener('focus', showReviewer);
 </details>{% endfor %}
 {% for b in batches %}
 <a class="b" href="/open/{{ b.name }}" target="_blank"><span><span class="n">{{ b.name }}</span>
+ <span class="hold" data-name="{{ b.name }}"></span>
  <span class="s">{% if b.row %}· row {{ b.row }} {% endif %}· {{ b.state }}</span>
  {%- if b.recheck %}<span class="rc">🔁 {{ b.recheck }}</span>{% endif %}
  {%- if b.wait %}<span class="wt">⏳ {{ b.wait }}</span>{% endif %}</span>
@@ -198,7 +216,9 @@ addEventListener('focus', showReviewer);
 {% if unapplied %}<h2>✅ Approved, not in the mapping yet
  <span class="s">({{ unapplied|sum(attribute="count") }} segments)</span></h2>
 <p class="ok">All decided, only Apply missing: open it, press Apply (a segment without a locality needs one first)</p>
-{% for u in unapplied %}<a class="b" href="/open/{{ u.name }}" target="_blank"><span class="n">{{ u.name }}</span>
+{% for u in unapplied %}<a class="b" href="/open/{{ u.name }}"
+ target="_blank"><span><span class="n">{{ u.name }}</span>
+ <span class="hold" data-name="{{ u.name }}"></span></span>
  <span>{{ u.count }} approved{% if u.no_place %}, {{ u.no_place }} without a locality{% endif %}</span></a>
 {% endfor %}{% endif %}
 <div class="acts">
@@ -618,6 +638,14 @@ def day_time(t):
     return time.strftime('%d %b %H:%M', time.localtime(t))
 
 
+@app.route('/holds')
+def holds():
+    """{batch: {who, min}} of the batches a reviewer has open now."""
+    found = {os.path.basename(os.path.dirname(p)): ps.batch_holder(os.path.dirname(p))
+             for p in glob.glob(os.path.join(rc.ROOT, '*', ps.HOLD_FILE))}
+    return jsonify({name: h for name, h in found.items() if h})
+
+
 @app.route('/open/<name>')
 def open_batch(name):
     if not os.path.exists(os.path.join(rc.ROOT, name, 'plan.json')):
@@ -627,7 +655,10 @@ def open_batch(name):
     # small on open pages), under the locks a page writes with, so none stops mid-Apply
     # and only between Applies: one stopped mid-Apply left a segment in the mapping not marked applied (LjW6xBwuZbo,
     # 2026-12-08); while one runs, the page as it is (new code at the next open)
-    if proc is not None and proc.poll() is None and started.get(name, 0) < os.path.getmtime(ps.__file__):
+    # ... nor under another reviewer who has it open (it would move to another port; 2026-12-25)
+    holder = ps.batch_holder(os.path.join(rc.ROOT, name))
+    if proc is not None and proc.poll() is None and started.get(name, 0) < os.path.getmtime(ps.__file__) \
+            and (not holder or holder['who'] == (request.cookies.get('reviewer') or contributors.MAIN)):
         with not_applying(name) as idle:
             if idle:
                 with ps.plan_lock(add_video.FILE_PATH), ps.plan_lock(os.path.join(rc.ROOT, name, 'plan.json')):
