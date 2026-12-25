@@ -149,7 +149,8 @@ function goPort(p) {
 <script>
 // who reviews in this browser (user, 2026-12-25): videos added while it is on count as theirs, in the table below and
 // in the dataset's credits (review pages' Apply, the add_video form). A cookie of 12 h, so a forgotten one ends by
-// itself; none is Pavlo. For all crowd-* pages: the add_video form has a name of its own through the tunnel
+// itself (90 days from a link with their name, as_reviewer); none is Pavlo.
+// For all crowd-* pages: the add_video form has a name of its own through the tunnel
 const reviewer = () => (document.cookie.match(/(?:^|; )reviewer=(\\w+)/) || [])[1] || '';
 function setReviewer(who) {
   const domain = /[.]mobility-squad[.]com$/.test(location.hostname) ? '; domain=mobility-squad.com' : '';
@@ -160,7 +161,7 @@ function showReviewer() {
   const who = reviewer(), line = document.getElementById('who');
   line.classList.toggle('other', !!who);
   line.querySelectorAll('button').forEach(b => b.classList.toggle('on', b.dataset.who === who));
-  line.querySelector('.s').textContent = who ? `videos added in this browser count as ${who}'s, for 12 hours` : '';
+  line.querySelector('.s').textContent = who ? `videos added in this browser count as ${who}'s` : '';
 }
 showReviewer();
 addEventListener('focus', showReviewer);
@@ -408,8 +409,25 @@ def approved_unapplied(name):
     return plan_counts(name)[2:]
 
 
+def as_reviewer(who):
+    """The hub with who reviewing in this browser, from a link to share (user, 2026-12-25):
+    https://crowd-review.mobility-squad.com/?reviewer=Shadab, for 90 days as the login lasts, in their own browser
+    (the page's buttons: 12 h). Then on to the plain address, so a reload does not undo a switch made there. Pavlo's
+    link takes the mark off."""
+    names = {w.lower(): w for w in (contributors.MAIN, *contributors.REVIEWERS)}
+    who, answer = names.get(who.strip().lower()), redirect('/')
+    domain = 'mobility-squad.com' if request.host.split(':')[0].endswith('.mobility-squad.com') else None
+    if who == contributors.MAIN:
+        answer.delete_cookie('reviewer', path='/', domain=domain)
+    elif who:
+        answer.set_cookie('reviewer', who, max_age=90 * 86400, path='/', samesite='Lax', domain=domain)
+    return answer
+
+
 @app.route('/')
 def index():
+    if 'reviewer' in request.args:
+        return as_reviewer(request.args['reviewer'])
     stop_finished_pages()
     drop_local_videos()
     try:  # what each worker does now (the pipeline status page, dashboards/pipeline_status.py): its channel and the
