@@ -15926,6 +15926,56 @@ BIG_CITY_ANYWHERE = 500000  # a city this big named in a title is that city, whe
 BIG_CITY_NAMED = 200000
 HARD_CUTS, HARD_CUTS_H = 10, 60  # this many hard cuts, this many an hour: a vlog cut together, left out
 EDITED_CUTS, EDITED_GHOSTS_H = 8, 40  # this many edit cuts with this many ghosts an hour: an edited drive, left out
+# one reviewer a batch at a time (user, 2026-12-25: "make sure if multiple reviewers are working on the review, that
+# they won't be processing the same videos"): who has it open, in this file of its folder, until they close the page
+# or do nothing on it for HOLD_S. By name (the hub's cookie reviewer, none is Pavlo): one person's phone and laptop
+# share it
+HOLD_FILE, HOLD_S = 'reviewer.json', 30 * 60
+
+
+def _hold_state(plan_dir):
+    try:
+        with open(os.path.join(plan_dir, HOLD_FILE)) as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return {}
+
+
+def batch_holder(plan_dir):
+    """{who, min: minutes since they last did something} of the reviewer who has a batch now, else None."""
+    state = _hold_state(plan_dir)
+    ago = time.time() - state.get('at', 0)
+    return {'who': state['who'], 'min': int(ago // 60)} if state.get('who') and ago < HOLD_S else None
+
+
+def hold_batch(plan_dir, who, turn=None, take=False, active=True, leave=False, tab=None):
+    """Take or keep a batch for reviewer who: {'turn': n}, n going up each time it passes to someone else; or
+    {'held': name, 'min': n} while another has it, or {'changed': name} when it passed to another since the page of
+    this turn was loaded, so what it shows is old. take: from whoever has it; active False: only asked, not kept;
+    leave: given back, unless another page of theirs (tab) took it after: a reload's new page may come first."""
+    path = os.path.join(plan_dir, HOLD_FILE)
+    with plan_lock(path):
+        state, holder = _hold_state(plan_dir), batch_holder(plan_dir)
+        mine, now = state.get('who') == who, state.get('turn', 0)
+        if leave:
+            if not mine or turn != now or state.get('tab') != tab:
+                return {}
+            state['at'] = 0
+        else:
+            if holder and not mine and not take:
+                return {'held': holder['who'], 'min': holder['min']}
+            if turn is not None and turn != now and not take:
+                return {'changed': state.get('who', '')}
+            if not active:
+                return {'turn': now}
+            state = {'who': who, 'at': time.time(), 'turn': now if mine else now + 1,
+                     'tab': tab or (state.get('tab') if mine else None)}
+        with open(path + '.tmp', 'w') as f:
+            json.dump(state, f)
+        os.replace(path + '.tmp', path)
+        return {'turn': state['turn']}
+
+
 CHANNEL_REJECTED = 'channel_rejected'  # a file in a channel's folder: the reviewer rejected the whole channel
 REJECT_ON_WORKERS = """
 import sys, sync_workers as s
@@ -16296,6 +16346,13 @@ input.loc-aka { width: 260px; font-size: 13px; padding: 2px 4px; }
 .nowbar.phone { display: none; }
 #reviewer { display: none; margin: 0 0 6px; padding: 4px 10px; font-size: 14px; border-radius: 4px;
             background: #fff3cd; border: 1px solid #e0a000; }
+#taken { display: none; position: fixed; inset: 0; z-index: 9999; background: rgba(0, 0, 0, .75);
+         align-items: center; justify-content: center; }
+#taken.on { display: flex; }
+#taken > div { background: #fff; color: #222; border-radius: 10px; padding: 20px 24px; margin: 16px; max-width: 420px;
+               font-size: 17px; line-height: 1.4; }
+#taken button { display: block; width: 100%; margin-top: 12px; padding: 12px; font-size: 16px; cursor: pointer;
+                border: 1px solid #9bb4d8; border-radius: 6px; background: #f3f6ff; color: #222; }
 button.small { padding: 3px 8px; font-size: 13px; cursor: pointer;
                border: 1px solid #bbb; border-radius: 3px; background: #fafafa; }
 .channel { font-size: 16px; font-weight: 600; margin-bottom: 4px; }
@@ -16431,6 +16488,11 @@ background:#fff;color:#222;font-size:13px;cursor:pointer}
       title="the outlined segment ends at the time playing now (key S)">End here ⇥</button></div>{% endmacro %}
   {{ nowbar('phone') }}
   <div>
+    <div id="taken"><div><b></b><div class="why"></div>
+      <button type="button" class="again" onclick="location.reload()">Open it now</button>
+      <button type="button" class="back" onclick="location.href = document.getElementById('to-hub').href">← Back to the
+        hub</button>
+      <button type="button" class="take" onclick="takeOver()">Take it over</button></div></div>
     <div id="reviewer"></div>
     <div class="channel"><a id="to-hub" class="tohub" href="/" title="back to the hub's list of batches">← Hub</a>
     <script>// the hub: port 8770 on the TU/e network; through the tunnel this page is the hub's /b/PORT/
@@ -16866,6 +16928,60 @@ function showReviewer() {
 }
 showReviewer();
 addEventListener('focus', showReviewer);
+// one reviewer a batch at a time (hold_batch): this page takes it when loaded, keeps it while it is used, gives it
+// back when closed; while another reviewer has it, nothing can be changed here (the server refuses with 423)
+let turn = null, lastUsed = Date.now(), lastHolder = 'Someone';
+const tab = Math.random().toString(36).slice(2);
+for (const what of ['pointerdown', 'keydown', 'scroll', 'input'])
+  addEventListener(what, () => { lastUsed = Date.now(); }, { capture: true, passive: true });
+const plainFetch = window.fetch.bind(window);
+window.fetch = async (url, options) => {
+  if (!options || options.method !== 'POST') return plainFetch(url, options);
+  if (turn !== null) url += (url.includes('?') ? '&' : '?') + 'turn=' + turn;
+  const res = await plainFetch(url, options);
+  if (res.status !== 423) return res;
+  shutOut(await res.json());
+  return new Promise(() => {});  // the click did nothing: the notice says so
+};
+function shutOut(out) {
+  const box = document.getElementById('taken'), who = lastHolder = out.held || out.changed;
+  if (!box.classList.contains('on')) try { ytPlayer.pauseVideo(); } catch (e) {}
+  box.querySelector('b').textContent = out.held ? `🔒 ${who} is reviewing this batch` : 'This batch is free again';
+  box.querySelector('.why').textContent = out.held
+    ? (out.min ? `Last active ${out.min} min ago. ` : 'Active now. ') +
+      'It frees up when they close it, or after 30 minutes without use. Nothing can be changed here until then.'
+    : `${who} worked on it since this page was loaded, so what it shows is old.`;
+  box.querySelector('.take').style.display = out.held ? '' : 'none';
+  box.querySelector('.again').style.display = out.held ? 'none' : '';
+  box.classList.add('on');
+}
+async function askHold(more) {
+  const body = JSON.stringify({ turn, tab, ...more });
+  const res = await plainFetch('hold', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body });
+  return res.ok ? await res.json() : {};
+}
+async function keepHold() {
+  const shut = document.getElementById('taken').classList.contains('on');
+  let used = !shut && Date.now() - lastUsed < 120000;
+  try { used = used || !shut && ytPlayer.getPlayerState() === YT.PlayerState.PLAYING; } catch (e) {}
+  let out;
+  try { out = await askHold({ active: used }); } catch (e) { return; }  // no connection: asked again in a minute
+  if (out.held || out.changed) shutOut(out);
+  else if (shut) shutOut({ changed: lastHolder });  // given back meanwhile: this page is older than their work
+  else if (out.turn) turn = out.turn;
+}
+async function takeOver() {
+  if (!confirm('Take this batch over? Whoever has it open can change nothing more in it.')) return;
+  await askHold({ take: true });
+  location.reload();
+}
+keepHold();
+setInterval(() => { if (!document.hidden) keepHold(); }, 60000);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) keepHold(); });
+addEventListener('pageshow', e => { if (e.persisted) keepHold(); });
+addEventListener('pagehide', () => {
+  if (turn !== null) navigator.sendBeacon('hold', JSON.stringify({ turn, tab, leave: true }));
+});
 let clickedRow = null, clickedDuring = null;
 // (with the segment playing at the click: the outline leaves the clicked row only for another one the playback
 // reaches after it, so a click on the second segment while the first plays stays there; uJuagI7rDJg's St. John's
@@ -18159,11 +18275,33 @@ def review(plan_path, port=None):
     def bare(p):
         return {k: v for k, v in p.items() if k not in ('undo', 'redo')}
 
+    def who():
+        name = request.cookies.get('reviewer', '')
+        return name if re.fullmatch(r'\w{1,20}', name) else 'Pavlo'
+
+    @app.before_request
+    def one_reviewer():
+        # (/local only fetches a copy to watch)
+        if request.method != 'POST' or request.path == '/hold' or request.path.startswith('/local/'):
+            return None
+        out = hold_batch(plan_dir, who(), request.args.get('turn', type=int))
+        if 'turn' in out:
+            return None
+        return jsonify(**out, error='not changed: another reviewer has this batch (reload the page)'), 423
+
+    @app.route('/hold', methods=['POST'])
+    def hold():
+        """The page taking, keeping or giving back its batch (hold_batch)."""
+        asked = request.get_json(force=True, silent=True) or {}
+        return jsonify(hold_batch(plan_dir, who(), asked.get('turn'), take=bool(asked.get('take')),
+                                  active=asked.get('active', True), leave=bool(asked.get('leave')),
+                                  tab=asked.get('tab')))
+
     @app.before_request
     def take_lock():
         # not Apply: it looks up new localities (WorldPop alone took minutes) and every other click on the page
         # waited behind it (user, 2026-10-24); it takes the lock only to record each segment (mark_applied)
-        if request.method == 'POST' and request.path != '/apply':
+        if request.method == 'POST' and request.path not in ('/apply', '/hold'):
             key = id(request._get_current_object())
             held[key] = lock = plan_lock(plan_path)
             lock.__enter__()
