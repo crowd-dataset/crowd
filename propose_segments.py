@@ -16059,6 +16059,21 @@ MARK_HINTS = {'sped_up': re.compile(r'sped up', re.I), 'ghosts': re.compile(r'\b
 LABELS = os.path.join(os.path.dirname(os.path.abspath(__file__)), '_output', 'proposals', 'review_labels.csv')
 LABEL_FIELDS = ('at', 'video', 'label', 'on', 'position_s', 'batch', 'channel_id', 'title', 'vehicle_type',
                 'locality', 'segments', 'note')
+# why a whole video is rejected in review, when no mark above says it: key -> (its button's words, what it means), in
+# the buttons' order (number keys 1-9). A click or key rejects the video like Reject video and keeps the reason in the
+# plan (p['reject_reason']; the few words typed for 'other' in p['reject_note']) and in LABELS as 'reject:<key>'. It
+# rejects no channel and changes nothing else, and it counts only while every segment of the video is rejected.
+# Without reasons the rejects could not be learned from: a model reading the contact sheets called a third of them
+# clean drives (2026-12-25; user: "Add reject reasons")
+REJECT_REASONS = {'edited': ('✂ Edited', 'cut together: jump cuts, a compilation, the waits cut out'),
+                  'camera': ('🎥 Camera', 'the camera does not face the road ahead: side, driver, rear or 360° view'),
+                  'no_town': ('🛣 No town', 'motorway or open country only, no town streets'),
+                  'not_drive': ('🚫 Not a drive', 'a vlog, drone, game, train, boat or slideshow'),
+                  'place': ('📍 Place', 'the place is unknown or not the proposed one'),
+                  'picture': ('🌫 Picture', 'too dark, blurred, shaky, dirty or blocked to see the road users'),
+                  'overlay': ('🖼 Overlay', 'a map, text or second picture covers much of the frame'),
+                  'duplicate': ('♊ Duplicate', 'the same footage as another video'),
+                  'other': ('… Other', 'anything else: asks for a few words')}
 
 
 def log_label(p, key, on, batch, position=None):
@@ -16397,6 +16412,8 @@ button.small { padding: 3px 8px; font-size: 13px; cursor: pointer;
 .channel a:hover { text-decoration: underline; }
 button.small.yes, button.small.go { background: #dff3e2; border-color: #7cbf86; color: #1d6b2a; }
 button.small.no, button.small.stop { background: #fbe3e3; border-color: #d98a8a; color: #9b2222; }
+button.small.why { background: #fff7f7; border-color: #e6bcbc; color: #9b2222; }
+button.small.why.chosen { background: #9b2222; border-color: #9b2222; color: #fff; }
 .seg.approve td { background: #e8f6ea; }
 .seg.reject td { background: #fbe9e9; color: #888; }
 .seg.approve .yes, .seg.reject .no { font-weight: bold; border-color: #333; }
@@ -16745,6 +16762,14 @@ mapping (locality_aka), so a video naming it by one of them finds it"> <span cla
                  'the footage plays slower than real time: rejects this video (noted for training detectors; the '
                  'channel stays)' }}"
           >{{ '🐢 Slowed down ✓' if p.slowed else '🐢 Slowed down' }}</button>
+  {% set gone = not (p.entries | map(attribute='segments') | sum(start=[])
+                     | rejectattr('decision', 'equalto', 'reject') | list) %}
+  <span class="whys">{% for key, why in reject_reasons.items() %}<button
+    class="small why{{ ' chosen' if gone and p.reject_reason == key }}" data-video="{{ p.video }}"
+    data-why="{{ key }}" onclick="rejectWhy(this)" title="reject this video, noting why: {{ why[1] }}{{
+    ' (' ~ p.reject_note ~ ')' if gone and p.reject_reason == key and p.reject_note }} (key {{ loop.index }})"
+    >{{ loop.index }} {{ why[0] }}</button>
+  {% endfor %}</span>
   {% for t in (p.removed_splits or []) | unique | sort %}<button class="small" data-video="{{ p.video }}"
     data-at="{{ t }}" onclick="putSplitBack(this)" title="split the segment that contains {{ '%d:%02d' % (t // 60,
     t % 60) }} there again (a split removed earlier)">↺ split at {{ '%d:%02d' % (t // 60, t % 60) }}</button>
@@ -17160,6 +17185,11 @@ document.addEventListener('keydown', e => {
   if (e.metaKey || e.ctrlKey || e.altKey) return;
   let key = e.key.toLowerCase();
   if (!/^[a-z]$/.test(key) && /^Key[A-Z]$/.test(e.code)) key = e.code.slice(3).toLowerCase();  // Cyrillic layouts
+  if (/^[1-9]$/.test(e.key)) {  // reject the video in view with its Nth reason button (user, 2026-12-25)
+    const why = keyRow()?.closest('.video').querySelectorAll('button.why')[+e.key - 1];
+    if (why) { e.preventDefault(); why.click(); }
+    return;
+  }
   if (!['a', 's', 'd', 'q', 'w', 'f', 'c', 'v', 'b', 'e', 'r', 't', 'y'].includes(key)) return;
   if (key === 'c') {  // the current time to the clipboard, as a click on it does (user, 2026-10-16)
     e.preventDefault();
@@ -17874,6 +17904,30 @@ async function rejectVideo(btn) {
   const last = [...video.querySelectorAll('tr.seg')].pop();
   if (last) goToNextOpen(last);
 }
+async function rejectWhy(btn) {
+  // Reject video with its reason (REJECT_REASONS): kept in the plan and in review_labels.csv; a click on another
+  // reason changes it, and Undo takes the rejection back
+  const video = btn.closest('.video'), v = btn.dataset.video;
+  let note = '';
+  if (btn.dataset.why === 'other') {
+    note = prompt('Why is this video rejected? (a few words)');
+    if (note === null) return;
+  }
+  const position = ytReady && playingVideo() === v ? ytPlayer.getCurrentTime() : null;
+  const res = await fetch('reject_reason', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ video: v, reason: btn.dataset.why, note: note, position: position }) });
+  if (!res.ok) { alert((await res.json()).error); return; }
+  for (const row of video.querySelectorAll('tr.seg:not(.applied)')) {
+    row.classList.remove('approve');
+    row.classList.add('reject');
+  }
+  for (const b of video.querySelectorAll('button.why')) b.classList.toggle('chosen', b === btn);
+  const undo = [...video.querySelectorAll('button')].find(b => b.textContent.includes('Undo'));
+  if (undo) undo.disabled = false;
+  update();
+  const last = [...video.querySelectorAll('tr.seg')].pop();
+  if (last) goToNextOpen(last);
+}
 function update() {
   const rows = [...document.querySelectorAll('tr.seg:not(.applied)')];
   const yes = rows.filter(r => r.classList.contains('approve')).length;
@@ -18468,6 +18522,7 @@ def review(plan_path, port=None):
                                                              .agg(lambda x: x.notna().mean() > 0.5).items() if has),
                                       new_localities=new_localities, known_as=known_as, waiting=len(waiting),
                                       more=len(set(waiting) - open_videos), show_done=bool(request.args.get('done')),
+                                      reject_reasons=REJECT_REASONS,
                                       rejected=len(rejected), show_rejected=bool(request.args.get('rejected')),
                                       applied=len(applied - (open_videos if not request.args.get('done') else set())),
                                       durations={v: video_duration(v) for v in open_videos},
@@ -19145,6 +19200,33 @@ def review(plan_path, port=None):
             if not segs[d['seg']].get('applied'):
                 segs[d['seg']]['decision'] = 'reject'
         save(plan)
+        return jsonify(ok=True)
+
+    @app.route('/reject_reason', methods=['POST'])
+    def reject_reason():
+        """Reject a whole video with the reason for it (REJECT_REASONS): every segment not past an Apply rejected,
+        the reason kept in the plan (again: the reason changed) and one row in LABELS ('reject:<key>', with the few
+        words typed for 'other')."""
+        d = request.get_json()
+        if d.get('reason') not in REJECT_REASONS:
+            return jsonify(error='unknown reason'), 400
+        plan = load()
+        p = next((p for p in plan if p['video'] == d.get('video')), None)
+        if p is None:
+            return jsonify(error=stale), 409
+        note = ' '.join(str(d.get('note') or '').split())[:200]
+        p['reject_reason'] = d['reason']
+        if note:
+            p['reject_note'] = note
+        else:
+            p.pop('reject_note', None)
+        for e in p.get('entries', []):
+            for seg in e['segments']:
+                if not seg.get('applied'):
+                    seg['decision'] = 'reject'
+        save(plan)
+        log_label(p, f"reject:{d['reason']}" + (f': {note}' if note else ''), True, os.path.basename(plan_dir),
+                  d.get('position'))
         return jsonify(ok=True)
 
     applying = threading.Lock()  # one Apply at a time on this page (two tabs): a segment is added once
