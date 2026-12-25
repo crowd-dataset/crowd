@@ -11253,6 +11253,32 @@ def space_pair(title):
     return best
 
 
+# ... two names and nothing else but a camera's date stamp, only one of them in the mapping yet: "Uithoorn Badhoevedorp
+# 20210311 10 13 45" (-9rC0HvTE4o, robertlogger; user, 2026-12-25: "drive between 2 towns", proposed as Uithoorn all
+# through), "Uithoorn-Badhoevedorp", "Kudelstaart   Amstelveen"; without a stamp not parted by one space ("Bratislava
+# Slovakien", "Honda Navi"). The other is looked up as any drive's end, unless it is written as a street
+# ("Bredeweg-Nieuwendijk", wnddkGN93Xg: both in Terheijden, reviewed as one town)
+STREET_END = re.compile(r'(?i)(?:weg|straat|laan|plein|singel|gracht|kade|stra(?:ss|ß)e|allee|gasse|platz|gatan|vej)$')
+_ONE_NAME = _DASH_WORD.replace("'’-]", "'’]")
+STAMPED_PAIR = re.compile(rf"\s*({_ONE_NAME})(?:(?:\s+|-)({_ONE_NAME})[\s_]+(?:VID[ _]?)?\d{{8}}(?:[ _]\d+)*(?:\.\w+)?"
+                          rf"|(?:\s{{2,}}|-)({_ONE_NAME}))\s*$")
+
+
+def stamped_pair(title):
+    """(A, B) of a title STAMPED_PAIR reads with one of the two a locality of the mapping, else None."""
+    m = STAMPED_PAIR.match(title or '')
+    if not m or not os.path.exists(add_video.FILE_PATH):
+        return None
+    pair = m[1], m[2] or m[3]
+    names = _localities_by_name(os.stat(add_video.FILE_PATH).st_mtime_ns)
+    if {x.lower() for x in pair} & (PART_OF_TOWN | DASH_NOT_PLACE) or any(
+            ordinary(x.lower()) or MONTH_WORD.search(x) or _name_key(x) in _country_keys() for x in pair) \
+            or _name_key(' '.join(pair)) in names or '-'.join(pair).lower() in _all_mapping_names() \
+            or [bool(STREET_END.search(x)) for x in pair if _name_key(x) not in names] != [False]:
+        return None
+    return pair
+
+
 def tail_pair(title):
     """(A, B) of a title ending in a drive word, the country's name and two towns, parted by a dash or several
     spaces, or two one-word names; else None."""
@@ -11540,6 +11566,8 @@ def drive_title(title, description, channel=None):
         return f'from {pair[0]} to {pair[1]}'
     if towns := space_pair(title):
         return f'from {towns[0]} to {towns[-1]}' + (f" via {', '.join(towns[1:-1])}" if len(towns) > 2 else '')
+    if pair := stamped_pair(title):
+        return f'from {pair[0]} to {pair[1]}'
     if len(stops := maps_stops(description)) >= 2:  # a route on Google Maps linked in the description
         return f'from {stops[0]} to {stops[-1]}'
     for line in (description or '').splitlines()[:DRIVE_LINES]:
