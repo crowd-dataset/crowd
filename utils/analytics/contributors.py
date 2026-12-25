@@ -17,9 +17,14 @@ mapping files is gone, so keep it when rewriting the history:
   mapping.csv is hers), and videos found in no such commit (uncommitted, or no history: a shallow clone) from the
   mapping files as they are now, with the time of the last commit that changed the file (or the current time while it
   has uncommitted changes).
+
+Videos others add on Pavlo's review hub go to mapping.csv in his commits: the hub's "Reviewing as" switch notes them in
+video_reviewers.csv (video, contributor, added_utc; note_reviewer), pushed with the mapping, and update() credits those
+of MAIN found there to that person (user, 2026-12-25).
 """
 
 import csv
+import fcntl
 import glob
 import os
 import re
@@ -31,6 +36,8 @@ import common
 
 FILE = common.data_path("video_contributors.csv")
 MAIN = "Pavlo"  # contributor of mapping.csv
+REVIEWERS = ("Shadab", "Olena")  # who else reviews on the hub (its "Reviewing as" switch)
+REVIEWERS_FILE = os.path.join(common.data_dir, "video_reviewers.csv")
 # a bracketed, comma-separated list of 11-character YouTube video IDs, e.g. [abcdEFGH123,ZYXW-_98765]
 VIDEO_LIST = re.compile(r"\[((?:[A-Za-z0-9_-]{11},?)+)\]")
 VIDEO_URL = re.compile(r"(?:watch\?v=|youtu\.be/)([A-Za-z0-9_-]{11})")  # the first versions stored YouTube links
@@ -87,6 +94,32 @@ def save(credits: dict) -> None:
         for video, (who, when, path) in sorted(credits.items(), key=lambda kv: (kv[1][1], kv[0])):
             w.writerow([video, who, when, path])
     os.replace(tmp, FILE)
+
+
+def reviewers() -> dict:
+    """video -> who added it on the review hub, of the videos REVIEWERS added there."""
+    if not os.path.exists(REVIEWERS_FILE):
+        return {}
+    with open(REVIEWERS_FILE, newline="", encoding="utf-8") as f:
+        return {r["video"]: r["contributor"] for r in csv.DictReader(f)}
+
+
+def note_reviewer(video: str, who: str) -> None:
+    """Note that a video new to the mapping was added by who, one of REVIEWERS; the first note of a video stays."""
+    if who not in REVIEWERS:
+        raise ValueError(f"no reviewer {who}")
+    os.makedirs(os.path.dirname(REVIEWERS_FILE), exist_ok=True)
+    with open(REVIEWERS_FILE, "a+", newline="", encoding="utf-8") as f:
+        fcntl.flock(f, fcntl.LOCK_EX)  # several review pages note at once
+        f.seek(0)
+        rows = list(csv.DictReader(f))
+        if any(r["video"] == video for r in rows):
+            return
+        w = csv.writer(f, lineterminator="\n")
+        if not rows:
+            f.truncate(0)
+            w.writerow(["video", "contributor", "added_utc"])
+        w.writerow([video, who, datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")])
 
 
 def backfill_from_git(since: str | None = None, only: set | None = None) -> dict:
@@ -172,7 +205,10 @@ def update() -> dict:
     for who, name, when, ids in sorted(current, key=lambda c: c[0] != MAIN):  # in mapping.csv and a copy: credited
         for video in ids - credits.keys():                                    # for mapping.csv
             credits[video] = (owner if who == MAIN else who, when, name)
-    if new_ids or not os.path.exists(FILE):
+    noted = {video: who for video, who in reviewers().items() if video in credits and credits[video][0] == MAIN}
+    for video, who in noted.items():
+        credits[video] = (who, *credits[video][1:])
+    if new_ids or noted or not os.path.exists(FILE):
         save(credits)
     return credits
 
