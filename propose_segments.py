@@ -8058,7 +8058,7 @@ def chapter_localities(chapters, df, near_home=None, near=None, km=150, first=No
         two = re.fullmatch(r"(.+?)\s*/\s*([A-ZÀ-Þ][\w'.-]*(?: [A-ZÀ-Þ][\w'.-]*){0,2})", place)
         # (as a name is written: "MANDRIA VILLAGE" is Mandria)
         for one in (two.groups() if two else (place,)):
-            if not loc and near_home and (re.fullmatch(r"(?:[A-ZÀ-Þ][\w'.-]*\s?){1,4}", one)
+            if not loc and near_home and (re.fullmatch(r"(?:[A-ZÀ-Þ][\w'’.-]*\s?){1,4}", one)
                                           or one == chapter_place(one) and not DASH_PLACE.fullmatch(one)):
                 plain = plain_place(one) if one.isupper() else one.strip()
                 loc = near_home(plain) or (plain != one.strip() and near_home(one.strip())) or None
