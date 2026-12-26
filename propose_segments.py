@@ -16214,8 +16214,9 @@ def mapping_locality(loc, df):
 
 
 def suggested_aka(locality, country):
-    """A new locality's other names: OpenStreetMap's (osm_aka) and its plain spellings (add_video.plain_names)."""
-    return add_video.plain_names(locality, osm_aka(locality, country))
+    """A new locality's other names in Latin letters: OpenStreetMap's (osm_aka; None when the lookup failed) and its
+    plain spellings (add_video.plain_names)."""
+    return add_video.plain_names(locality, osm_aka(locality, country) or [])
 
 
 def aka_twin(locality, state, country, aka, df):
