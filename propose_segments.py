@@ -10760,6 +10760,11 @@ def drive_ends(title, df, home=None, new_ok=False):
     # also writes it after a comma (ikS5Ru3CV8s: Toronto was looked for in New York State)
     named -= {n for n in named if any(re.match(rf'{re.escape(n)}\b', x) for x in (first, last))
               and not re.search(rf',\s*{re.escape(n)}\b', title)}
+    # ... nor does one in another part of the title when both ends are towns of the mapping near each other: "Tiranë -
+    # Syri i Sheganit, Shkodër | P1 From Tirana to Lezha" (OlKqlnB5_bY, mtravelvlog; 2026-12-26) looked for a Tirana
+    # in Shkodër, and all its drives were left in Tirana
+    if named and '|' in title[:m.start(1)] and known_pair(first, last):
+        named &= {n for n in named if re.search(rf'\b{re.escape(n)}\b', title[title.rindex('|', 0, m.start(1)):])}
     if any(own):  # a US drive: no other country's region ("Bay Lake FL" names no Bay region of Somalia)
         named &= set(names.values())
     if len(named) == 1:
@@ -11074,7 +11079,7 @@ def en_dash_stops(title):
 def place_list(title):
     """[places] a title lists as a drive's stops (PLACE_LIST, EN_DASH_STOPS), else None: no season, word or country
     among them."""
-    if (stops := en_dash_stops(title)) and len(stops) > 2:
+    if (stops := en_dash_stops(title)) and len(stops) > 2 or (stops := arrow_stops(title)):
         return stops
     # a stop's note in brackets is no part of the list: "Donji Vakuf - Prusac (Ajvatovica) - Poriče (Bugojno) 2K,
     # regionalni put R481" (DD9UCz56lsU, djurobrzi7824; user, 2026-12-08: "drive between 2 towns per title",
@@ -11489,7 +11494,13 @@ def drive_title(title, description, channel=None):
             return f'from {stops[0]} to {stops[-1]}'
     if ends := bus_title_ends(title, channel):
         return f'from {ends[0]} to {ends[1]}'
-    if any(r.search(english_states(title)) for r in FROM_TO):
+    if stops := arrow_stops(title):  # the first stop to the last (drive_via: the ones between)
+        return f'from {stops[0]} to {stops[-1]}'
+    if m := next((m for r in FROM_TO if (m := r.search(english_states(title)))), None):
+        # ... without a channel's handle or a flag run on into the last town: "P2 From Lezha to Shkodra - 🇦🇱 Albania
+        # @MTravelVlog" (5RSnAreh3eA, offered as Tirana all through)
+        if re.search(r'[@\U0001F1E6-\U0001F1FF]', m[2]) and (tidied := tidy_drive(title)):
+            return tidied
         return title
     if m := TOWN_IN_REGION.match(title):
         return f'from {m["a"]} to {m["b"]}, {m["region"]}'
@@ -11584,6 +11595,8 @@ def drive_title(title, description, channel=None):
         return f'from {towns[0]} to {towns[-1]}' + (f" via {', '.join(towns[1:-1])}" if len(towns) > 2 else '')
     if pair := stamped_pair(title):
         return f'from {pair[0]} to {pair[1]}'
+    if tidied := tidy_drive(title):
+        return tidied
     if len(stops := maps_stops(description)) >= 2:  # a route on Google Maps linked in the description
         return f'from {stops[0]} to {stops[-1]}'
     for line in (description or '').splitlines()[:DRIVE_LINES]:
@@ -11600,6 +11613,157 @@ def drive_title(title, description, channel=None):
 def between_title(title, channel=None):
     """Whether a title names a drive between two places, as drive_title reads it (FROM_TO)."""
     return bool(title) and any(r.search(english_states(drive_title(title, '', channel))) for r in FROM_TO)
+
+
+# a title's lead and tail that are no part of its towns: "Driving in Germany, Kleiningersheim to Ingersheim, 4K, GoPro
+# Hero 9", "Thumanë to Rinas 2024 - 🇦🇱 Albania", "Driving to #Elbasan from #Tirana"
+TIDY_LEAD = re.compile(rf"^(?i:driving|cycling|biking|drive|road ?trip)\s+(?i:in|through)\s+(?i:{_COUNTRY_NAMES})"
+                       r"\s*[,:|–-]+\s*(?=\S)")
+TIDY_NOTE = re.compile(r"\s*(?:,|\s[-–—])?\s*\b(?:(?i:[2-8]K|U?HD|HDR|\d{2,3} ?fps|\d{3,4}p|GoPro(?: Hero)?(?: ?\d+)?|"
+                       r"part \d+)|(?:19|20)\d\d)(?=\s*(?:,|\||$|[-–—](?:\s|$)))")
+GERMAN_RIVER = {'N': 'am Neckar', 'M': 'am Main', 'Rh': 'am Rhein', 'I': 'am Inn'}  # "Freiberg a.N."
+ARROWS = re.compile(r'\s*[➡➜➔⟶]\ufe0f?\s*')
+# ... and a town after the pair, its region or a sight on the way: "Berat to Çorovodë, Osumi Canyons"
+PAIR_COMMA = re.compile(rf"^({_NAME})\s+[Tt]o\s+({_NAME})\s*,\s*([^,|]+)")
+
+
+def tidy_title(title):
+    """A title with arrows as →, without what is no part of its towns: emoji, "Driving in <country>," before them, the
+    year, the picture's size and the camera after them (TIDY_LEAD, TIDY_NOTE), a hashtag's "#" on a drive's end."""
+    t = re.sub(r'(?<!\S)@[\w.-]+', ' ', _no_emoji(ARROWS.sub(' → ', title or '')))
+    t = re.sub(r'\s*[-–—]+\s*(?=\|)', ' ', t)  # "Shkodra - 🇦🇱 Albania"
+    t = re.sub(r'(?i)\b(to|from)\s+#(?=\w)', r'\1 ', t)
+    t = re.sub(r'(?<=\w) a\.\s?(N|M|Rh|I)\.(?!\w)', lambda m: f' {GERMAN_RIVER[m[1]]}', t)
+    t = TIDY_LEAD.sub('', t)
+    while (u := TIDY_NOTE.sub('', t)) != t:
+        t = u
+    return re.sub(r'\s+', ' ', t).strip(' -–—|,')
+
+
+def tidy_drive(title):
+    """'from A to B' or the title tidied (tidy_title) when it names a drive between two towns only so, else None:
+    "Gjirokastër ➡️ Përmet | September 2025" (ETC-WDgO8y8, mtravelvlog; user, 2026-12-26: "drive between towns in
+    title", proposed as Gjirokastër all through), "Mundelsheim to Hessigheim, 4K" (djurkens)."""
+    t = tidy_title(title)
+    if t == title:
+        return None
+    if m := next((m for r in FROM_TO if (m := r.search(english_states(t)))), None):
+        return t if _towns_named(m[1], m[2], country=bool(title_countries(title) or WHOLE_PAIR.match(t))) else None
+    if (m := PAIR_COMMA.match(t)) and _towns_named(m[1], m[2]):
+        return f'from {m[1]} to {m[2]}'
+    if pair := head_pair(t) or head_towns(t):
+        return f'from {pair[0]} to {pair[1]}'
+    return None
+
+
+WHOLE_PAIR = re.compile(rf"^{_NAME}\s+[Tt]o\s+{_NAME}$")  # a title of nothing else: "Mundelsheim to Hessigheim, 4K"
+
+
+def _towns_named(*ends, country=False):
+    """Whether the ends of a tidied title's drive read as towns: one of them in the mapping by any of its names, each
+    of three words at most, none a street, a drive or an ordinary word. Not "Driving to Work 2021", "Tip to Tip",
+    "Logan Ave To Red River College Polytechnic", "Scenic Drive to Hangzhou East Railway Station" (of 221 titles the
+    tidying alone read as drives, 74 approved in one town). country: the title names one, or is the pair alone,
+    so names the mapping has not do too ("Thumanë to Rinas 2024 - 🇦🇱 Albania", -hgZpXX8A8I)."""
+    ends = [re.sub(r'\s*[,(].*', '', x).strip() for x in ends]
+    if len({_name_key(x) for x in ends}) < len(ends) or not os.path.exists(add_video.FILE_PATH):
+        return False
+    for x in ends:
+        words = [w.lower().strip('.') for w in x.split()]
+        if not 1 <= len(words) <= 3 or re.search(r'\d', x) or ordinary(words[0]) \
+                or set(words) & (STREET_WORDS | NO_TOWN_WORDS):
+            return False
+    names = _localities_by_any_name(add_video._mtime_ns(add_video.FILE_PATH))
+    return any(_name_key(x) in names for x in ends) or country and all(
+        x[:1].isupper() and (len(x.split()) == 1 or re.search(r'\b(?:am|an der|im|ob|bei)\b', x)) for x in ends)
+
+
+NO_TOWN_WORDS = {'welcome', 'way', 'work', 'home', 'drive', 'driving', 'going', 'road', 'exploring', 'live',
+                 'airport', 'stadium', 'university', 'highway', 'downtown', 'area', 'market', 'junction', 'monastery',
+                 'station', 'bridge', 'park',
+                 'center', 'centre'}
+HEAD_TOWN_KM = 5  # see head_towns
+
+
+def head_towns(title):
+    """(A, B) of a title opening "A - B" (HEAD_PAIR), also by another name the mapping gives them ("Tiranë - Durrës" is
+    Tirana), in one country more than HEAD_TOWN_KM and at most PAIR_KM apart, else None."""
+    return m.groups() if (m := HEAD_PAIR.search(title or '')) and known_pair(*m.groups()) else None
+
+
+def known_pair(a, b):
+    """Whether a and b are localities of the mapping, by any of their names, in one country more than HEAD_TOWN_KM and
+    at most PAIR_KM apart."""
+    if not os.path.exists(add_video.FILE_PATH):
+        return False
+    names = _localities_by_any_name(add_video._mtime_ns(add_video.FILE_PATH))
+    a, b = (names.get(_name_key(x)) or [] for x in (a, b))
+    return any(x[0] == y[0] and HEAD_TOWN_KM < _km(float(x[1]), float(x[2]), float(y[1]), float(y[2])) <= PAIR_KM
+               for x in a for y in b)
+
+
+@lru_cache(maxsize=1)
+def _localities_by_any_name(_mtime_ns):
+    """_localities_by_name with the other names of each locality (locality_aka) too."""
+    out = {}
+    for r in add_video.load_csv(add_video.FILE_PATH).itertuples():
+        aka = r.locality_aka[1:-1].split(',') if isinstance(r.locality_aka, str) else []
+        for k in {_name_key(x) for x in [r.locality, *aka] if x.strip()}:
+            out.setdefault(k, []).append((r.country, r.lat, r.lon))
+    return out
+
+
+def arrow_stops(title):
+    """[places] of a title's drive with two arrows or more: "Tiranë ➡️ Elbasan ➡️ Fier ➡️ Tepelenë | September 2025"
+    (bF2O1fNQDp0), else None."""
+    head = tidy_title(title).split('|')[0]
+    stops = [re.sub(r'\s*\([^)]*\)', '', x).strip() for x in re.split(r'\s*(?:→|->|⇒)\s*', head)]
+    return stops if len(stops) > 2 and all(re.fullmatch(_NAME, x) for x in stops) and _towns_named(*stops) else None
+
+
+COMMA_KM, COMMA_MIN_KM = 30, 1.5  # see comma_towns
+
+
+def title_codes(title, country):
+    """The codes of the countries a title names, then its channel's."""
+    return tuple(dict.fromkeys(c for c in map(_iso2, [*title_countries(title or ''), *([country] if country else [])])
+                               if c))
+
+
+@lru_cache(maxsize=1024)
+def comma_towns(title, codes=()):
+    """[towns] of a title that is only a list of a drive's towns, parted by commas ("Temerin, Sirig, Zmajevo, Ravno
+    Selo", d463sE7dRRU, djurkens; user, 2026-12-26: "drive between multiple villages in title"), else None: three or
+    more, each a city, town or village of one country (of codes, or where the mapping has one of them) or a part of
+    one, at least COMMA_MIN_KM and at most COMMA_KM from the one before."""
+    t = re.sub(r'\s+[ABEL]\d{1,4}$', '', tidy_title(title))
+    items = [x.strip() for x in re.split(r'\s*,\s*', t)]
+    keys = _region_and_country_keys()
+    if len(items) < 3 or len({_name_key(x) for x in items}) < len(items) or any(
+            not re.fullmatch(_NAME, x) or _name_key(x) in keys or ordinary(x.split()[0])
+            or {w.lower().rstrip('.') for w in x.split()} & STREET_WORDS for x in items):
+        return None
+    names = _localities_by_any_name(add_video._mtime_ns(add_video.FILE_PATH))
+    known = Counter(c for x in items for c in {c for c, *_ in names.get(_name_key(x), [])})
+    codes = list(dict.fromkeys([_iso2(c) for c, _ in known.most_common(3)] + (list(codes) if known else [])))
+    for code in filter(None, codes):
+        at, towns = [], 0
+        for x in items:
+            near = at[-1] if at else None
+            here = [(float(la), float(lo)) for c, la, lo in names.get(_name_key(x), []) if _iso2(c) == code]
+            if not here and (h := _osm_place(x, (code,), near, COMMA_KM if near else None)) and h[4] is not None \
+                    and h[-1] in ('city', 'town', 'village', 'suburb', 'hamlet', 'quarter'):
+                here = [h[4:6]]
+                towns += h[-1] in ('city', 'town', 'village')
+            else:
+                towns += bool(here)
+            here = [y for y in here if not near or COMMA_MIN_KM <= _km(*near, *y) <= COMMA_KM]
+            if not here:
+                break
+            at.append(min(here, key=lambda y: _km(*near, *y)) if near else here[0])
+        if len(at) == len(items) and towns >= 3:
+            return items
+    return None
 
 
 def screen_drive(sig_path):
@@ -13254,6 +13418,19 @@ def label_name(text):
     return (text[lead.end():] if lead else text).strip(' .,:;!_-')
 
 
+LABEL_MARK_SPAN = 0.6  # see _channel_mark
+
+
+def _channel_mark(at, times):
+    """Whether a name read at the seconds at is the channel's mark, not a town's label: in LABEL_MARK_SHARE of the
+    video's readings (times) or more, over LABEL_MARK_SPAN of it. A town driven in for long is labelled in one part of
+    it: Vukovar in the last 6 of CpIO8gOCkRU's 15 min, Zmajevo and Ravno Selo in 2 min each of d463sE7dRRU's 13
+    (djurkens; user, 2026-12-26: "names of villages are overlaid on the video")."""
+    times = [float(t) for t in times]
+    return len(at) >= LABEL_MARK_SHARE * len(times) \
+        and max(at) - min(at) >= LABEL_MARK_SPAN * (max(times) - min(times))
+
+
 def label_area(read, country):
     """Where a video's own labels lie, by the labels alone: ([(lat, lon)] to read settlements around, [places] as
     settlements gives them of the labels found). The names shown LABEL_S or longer are looked up in the country, the
@@ -13266,7 +13443,7 @@ def label_area(read, country):
     for t, texts in read.items():
         for name in {label_name(x) for x in texts}:
             at.setdefault(name, []).append(float(t))
-    names = [n for n, ts in at.items() if LABEL_FILL * LABEL_S / 0.5 <= len(ts) < LABEL_MARK_SHARE * len(read)
+    names = [n for n, ts in at.items() if LABEL_FILL * LABEL_S / 0.5 <= len(ts) and not _channel_mark(ts, read)
              and re.fullmatch(r"[A-ZÀ-Þ][\w'’.-]{2,}(?: [\w'’.-]+){0,2}", n) and not ordinary(n)]
     code = _iso2(country)
     names = sorted(names, key=lambda n: -len(at[n]))[:LABEL_LOOKUPS]
@@ -13298,7 +13475,7 @@ def label_events(read, places):
     """[(start s, end s, place name, place)] of the town labels among a video's read texts (read_signs:
     {second: [texts]}, a frame each half second): a place of places named exactly (label_name), read LABEL_FILL of
     the frames of a run of LABEL_S or more, none half the time with another's; runs of one name within LABEL_JOIN_S
-    one label. A name read in LABEL_MARK_SHARE of all frames is the channel's mark, and an English word ("Rain")
+    one label. A name shown nearly all through is the channel's mark (_channel_mark), and an English word ("Rain")
     counts only within LABEL_WORD_KM of the labels before and after it (Rain, LU between Sempach and Eschenbach; no
     weather caption). Of places of one name, the one nearest the other labels' towns."""
     times = sorted(read, key=float)
@@ -13310,7 +13487,7 @@ def label_events(read, places):
             at.setdefault(name, []).append(float(t))
     runs = []
     for name, ts in at.items():
-        if len(ts) >= LABEL_MARK_SHARE * len(times):
+        if _channel_mark(ts, times):
             continue
         start = prev = ts[0]
         n = 1
@@ -14270,11 +14447,24 @@ def filmed_countries(channels, df):
     return set(df.loc[own, 'country'].dropna())
 
 
-def channel_home(channel_id, df, plan, country=None):
-    """(locality, state, country, lat, lon) where a channel mostly films: from its videos already in the mapping
-    and localities set by hand in the plan, else from title guesses; None if nothing points anywhere. With the
-    channel's country, a place in it comes first: vancouverdrive films trips to New York too, but lives in
-    Vancouver."""
+HOME_MIN, HOME_SHARE = 3, 0.3  # see settled_home
+
+
+def settled_home(channel_id, home, df, plan):
+    """Whether a channel's home (channel_home) is where it films, not a stop of its trips: HOME_MIN of its videos or
+    more, and HOME_SHARE of them. Only then is a town far from it taken for a namesake near it: "別府溫泉" (Beppu's hot
+    springs) of a channel from Hong Kong was moved to Ōsaka, its "home" by one video of six (Sgo3nPH64_w,
+    aromachannels; user, 2026-12-26: "why did you decide that it was not Beppu"). Of the 103 proposals moved so, 42
+    were of channels without such a home: of the 31 approved of them 27 were in another town (Rijeka, Richmond, BC,
+    Paris, Karonga, Quezon's towns), 4 where they were moved to; of the 43 approved others 39 were."""
+    counts = _channel_localities(channel_id, df, plan)
+    n = sum(counts.values())
+    return bool(home) and (k := counts.get(tuple(home[:3]), 0)) >= HOME_MIN and k >= HOME_SHARE * n
+
+
+def _channel_localities(channel_id, df, plan):
+    """Counter of {(locality, state, country): videos} of a channel: its videos in the mapping and the localities set
+    by hand in the plan, else the plan's title guesses."""
     counts = Counter()
     for _, row in df.iterrows():
         n = sum(add_video._normalize_optional_text(c) == channel_id
@@ -14285,9 +14475,16 @@ def channel_home(channel_id, df, plan, country=None):
         for e in p.get('entries', []):
             if e.get('locality') and not e.get('guessed'):
                 counts[tuple(e['locality'])] += 1
-    if not counts:
-        counts = Counter(tuple(e['locality']) for p in plan.values()
-                         for e in p.get('entries', []) if e.get('locality'))
+    return counts or Counter(tuple(e['locality']) for p in plan.values()
+                             for e in p.get('entries', []) if e.get('locality'))
+
+
+def channel_home(channel_id, df, plan, country=None):
+    """(locality, state, country, lat, lon) where a channel mostly films: from its videos already in the mapping
+    and localities set by hand in the plan, else from title guesses; None if nothing points anywhere. With the
+    channel's country, a place in it comes first: vancouverdrive films trips to New York too, but lives in
+    Vancouver."""
+    counts = _channel_localities(channel_id, df, plan)
     ranked = sorted(counts.most_common(), key=lambda kv: country is not None and kv[0][2] != country)
     for (locality, state, where), _ in ranked:
         _, row = add_video.get_existing_locality_row(df, locality, state, where)
@@ -15109,7 +15306,9 @@ def process_channel(url, country, out_dir, pause_s=15, limit=None, download=True
                 signs = not light and (any(r.search(english_states(drive)) for r in FROM_TO)
                                        or bool(town_sign_country(meta['title'], country))  # town_sign_split
                                        # (a channel that labels its towns: its Italian drives too, helveticwalkers)
-                                       or labels_towns(plan))
+                                       or labels_towns(plan)
+                                       # (a list of towns, maybe labelled on screen: d463sE7dRRU, comma_towns)
+                                       or bool(comma_towns(meta['title'], title_codes(meta['title'], country))))
                 analyse_video(vid, out_dir, meta, signs=signs, keep=True, triage=None if light else (meta, plan),
                               light=light)
                 time.sleep(pause_s)  # spacing requests keeps YouTube's bot check away for longer
@@ -15349,12 +15548,17 @@ def process_channel(url, country, out_dir, pause_s=15, limit=None, download=True
         if not any(r.search(english_states(dt)) for r in FROM_TO) and locality and (
                 far := second_town(meta['title'], locality, {c for c in [_iso2(locality[2])] if c})):
             dt = f'from {locality[0]} to {far}'
+        # ... or the first of a list of towns to the last ("Temerin, Sirig, Zmajevo, Ravno Selo": comma_towns)
+        listed = None if any(r.search(english_states(dt)) for r in FROM_TO) else comma_towns(
+            meta['title'], title_codes(meta['title'], country))
+        if listed:
+            dt = f'from {listed[0]} to {listed[-1]}'
         plan[vid] = ({
             'video': vid, 'title': meta['title'], 'analysed': analysed,
             **({'drive_title': dt} if dt != meta['title'] else {}),
             **({'drive_pair': list(pair)} if not any(r.search(english_states(dt)) for r in FROM_TO)
                and (pair := channel_pair(meta['title'], plan, vid)) else {}),
-            **({'drive_via': stops[1:-1]} if (stops := place_list(meta['title'])) and len(stops) > 2
+            **({'drive_via': stops[1:-1]} if (stops := listed or place_list(meta['title'])) and len(stops) > 2
                # ... or after "via" in the title of a drive between towns (title_via): stops on the way only, never
                # an end in place of one not found (ILw__0NlXys: "Percetakan Negara to Masjid Istiqlal ... via
                # Paseban" would start in the Special Capital Region of Jakarta)
@@ -15401,7 +15605,9 @@ def process_channel(url, country, out_dir, pause_s=15, limit=None, download=True
         if analysed:
             trim_shared_opening(plan[vid], out_dir)
         try:
-            town_sign_split(plan[vid], sig_path, df, early[0] if early else None, labels_towns(plan))
+            town_sign_split(plan[vid], sig_path, df, early[0] if early else None,
+                            labels_towns(plan) or bool(comma_towns(plan[vid]['title'], title_codes(
+                                plan[vid]['title'], country))))
         except Exception as e:  # a lookup gone wrong must not stop the batch
             print(f'  town signs not used ({type(e).__name__})', flush=True)
         town_sign_hint(plan[vid], sig_path, out_dir, df)
@@ -15769,7 +15975,8 @@ def process_channel(url, country, out_dir, pause_s=15, limit=None, download=True
         iso2 = common.get_iso2_country_code(common.correct_country(home[2]))
         # a route's towns come from its points on the map, so none is a namesake of a place near home
         # (3HN-bS3aZk8: Miami to Orlando passed a Charleston that became New York; user, 2026-10-16)
-        for p in (p for p in new if not p.get('route')):
+        settled = settled_home(channels.most_common(1)[0][0], home, df, plan)
+        for p in (p for p in new if settled and not p.get('route')):
             for e in p.get('entries', []):
                 loc = e.get('locality')
                 if not loc or not e.get('guessed') or e.get('gps') or tuple(loc) == home[:3]:
