@@ -1191,11 +1191,45 @@ TOWN_SCENES = (['a residential street with houses', 'a quiet suburban street lin
 TOWN_EVERY_S, TOWN_SCORE = 30, 0.95
 
 
-def town_scene_track(path, duration, work_dir):
-    """[(second, CLIP score of TOWN_SCENES)] every TOWN_EVERY_S through the video ([] without CLIP)."""
+def town_scene_track(path, duration, work_dir, road=None):
+    """[(second, CLIP score of TOWN_SCENES)] every TOWN_EVERY_S through the video ([] without CLIP). road: a dict
+    that gets {second: the road probe's town score} of the same frames (road_scene_track)."""
     times = [float(t) for t in np.arange(TOWN_EVERY_S / 2, duration or 0, TOWN_EVERY_S)]
-    scores = _clip_scores(path, times, work_dir, TOWN_SCENES) if times else {}
+    also = (ask, road) if road is not None and (ask := road_probe_ask()) else None
+    scores = _clip_scores(path, times, work_dir, TOWN_SCENES, also=also) if times else {}
     return sorted(scores.items())
+
+
+# the open road by sight, learned from frames (road_probe; user, 2026-12-26: "highway detection in video proposing
+# does not work very well. i get a lot of videos where highway stretches between cities are not take out of
+# segments"). YOLO's counts pass a provincial road with traffic lights at its junctions or a busy motorway as a town
+# (robertlogger, wegeninnederlanddutchroadvideo) and are not read under a dim sky (travellingvikings), and the scenes
+# above are sure of a town on too few of its frames to decide alone. On the frames of 1,320 videos a vision model
+# labelled (road_probe), the probe held out by channel: under ROAD_OPEN for quiet_min_s it cuts 86% of the open road
+# and 5% of the town frames (0.7% of those in town stretches of 2+ min), the checks before it 58% and 9% (4.9%). Of
+# 118 h reviewers had approved in 499 of them, 32 h open road by the labels, it cuts 19 h of road and 1.7 h of town,
+# the checks before it 11 h and 4.2 h
+ROAD_OPEN = 0.5  # the probe's town score (the middle of three readings) under which the car is on the open road
+QUIET = ('highway driving', 'rural driving', 'open road')  # what quiet_min_s judges
+QUIET_NOTE = r'(?:(?:rural|highway) driving|open road)'      # ... as the notes name their stretches
+
+
+def road_probe_ask():
+    """The road probe as a SCENE_SERVER ask; None without its file."""
+    try:
+        import road_probe
+    except ImportError:
+        return None
+    return {'probe': road_probe.W.tolist(), 'b': road_probe.B}
+
+
+def road_scene_track(path, duration, work_dir):
+    """[(second, the road probe's town score)] every TOWN_EVERY_S through the video, at town_scene_track's seconds
+    ([] without CLIP or the probe's file)."""
+    times = [float(t) for t in np.arange(TOWN_EVERY_S / 2, duration or 0, TOWN_EVERY_S)]
+    if not times or not (ask := road_probe_ask()):
+        return []
+    return sorted(_clip_scores(path, times, work_dir, None, ask=ask).items())
 
 
 # night by sight (user, 2026-10-13: eq-5HRmOiN4's first 14 min under the El by day, as dark as night): on frames of
@@ -2373,17 +2407,23 @@ def propose(sig, p=PARAMS):
         problems += [('camera tilted up', up), ('camera tilted down', down)]
         if 'motion' in sig and sky_camera(sig, n, p):
             problems.append(('camera facing the sky', np.ones(n, bool)))
-    if len(town := np.asarray(sig.get('town_scene', np.zeros((0, 2)))).reshape(-1, 2)):
+    if len(road := np.asarray(sig.get('road_scene', np.zeros((0, 2)))).reshape(-1, 2)):
+        # where the road probe has read the video it decides alone, in any light (ROAD_OPEN): the middle of three
+        # readings in a row, each for the half minute around its frame
+        score = np.array([np.median(road[max(0, i - 1):i + 2, 1]) for i in range(len(road))])
+        at = np.clip(np.searchsorted((road[1:, 0] + road[:-1, 0]) / 2, np.arange(n) / FPS), 0, len(road) - 1)
+        problems = [(label, bad) for label, bad in problems if label not in QUIET] \
+            + [('open road', score[at] < ROAD_OPEN)]
+    elif len(town := np.asarray(sig.get('town_scene', np.zeros((0, 2)))).reshape(-1, 2)):
         # where CLIP sees a town's streets (houses, shops), no highway or rural cut (TOWN_SCENES): the middle of three
         # readings in a row, so one odd frame decides nothing
         score = np.array([np.median(town[max(0, i - 1):i + 2, 1]) for i in range(len(town))])
         at = np.clip(np.searchsorted(town[:, 0], np.arange(n) / FPS), 0, len(town) - 1)
         in_town = score[at] >= TOWN_SCORE
-        problems = [(label, bad & ~in_town if label in ('highway driving', 'rural driving') else bad)
-                    for label, bad in problems]
+        problems = [(label, bad & ~in_town if label in QUIET else bad) for label, bad in problems]
     walked = np.zeros(n, bool)  # cut as walking or a handheld camera, for WALK_SHOT_SHARE
     for label, bad in problems:
-        min_s = p['quiet_min_s'] if label in ('highway driving', 'rural driving') else \
+        min_s = p['quiet_min_s'] if label in QUIET else \
             25 if label.startswith('camera turned to the side') else SHOT_MIN_S if label == SIDE_SHOT else \
             p['problem_min_s']
         for a, b in _runs(bad):
@@ -3586,9 +3626,10 @@ def parked_edges(path, sig, work_dir):
     return _clip_stretches(path, stops, work_dir, PARKED_SCENES, 3) if stops else []
 
 
-def _clip_scores(path, times, work_dir, scenes):
+def _clip_scores(path, times, work_dir, scenes, ask=None, also=None):
     """{time: CLIP score} of the frames at times (s) for scenes (list, how many first ones count as a yes); a frame
-    ffmpeg could not take is left out; {} when CLIP is missing or fails."""
+    ffmpeg could not take is left out; {} when CLIP is missing or fails. ask: another SCENE_SERVER ask instead of
+    scenes (a probe); also: (ask, dict), the same frames' scores for a second ask, put into dict."""
     if not times or not os.path.exists(YOLO_PYTHON):
         return {}
 
@@ -3602,8 +3643,11 @@ def _clip_scores(path, times, work_dir, scenes):
         shots = [x for x in pool.map(grab, enumerate(times)) if x]
     if not shots:
         return {}
-    scores = _clip_run({'scenes': scenes[0], 'k': scenes[1],
-                        'prefix': scenes[2] if len(scenes) > 2 else 'a dashcam photo of '}, [f for _, f in shots])
+    scores = _clip_run(ask or {'scenes': scenes[0], 'k': scenes[1],
+                               'prefix': scenes[2] if len(scenes) > 2 else 'a dashcam photo of '},
+                       [f for _, f in shots])
+    if also is not None and (more := _clip_run(also[0], [f for _, f in shots])) is not None:
+        also[1].update({t: x for (t, _), x in zip(shots, more)})
     for _, shot in shots:
         os.remove(shot)
     if scores is None:
@@ -6031,6 +6075,7 @@ def light_steps(path, sig, meta, work_dir, sheet_path):
     # highway in the middle; user, 2026-12-07: "highway stretch in the middle and urban areas at the start and end")
     if (urban := urban_objects(path)) is not None:
         sig['urban'], sig['street'] = urban[:, 0], urban[:, 1]
+    sig['road_scene'] = np.array(road_scene_track(path, duration, work_dir), float).reshape(-1, 2)
     sig['walks'] = np.array(light_walks(sig) if LIGHT_WALK_TITLE.search(meta.get('title') or '') else [],
                             float).reshape(-1, 2)
     sig['light'] = np.array(True)
@@ -6125,7 +6170,10 @@ def analyse_video(video_id, out_dir, meta=None, signs=False, keep=False, triage=
         sig['intro_end'] = np.array(clip_intro(path, meta.get('duration'), work_dir) or 0, float)
         sig['outro_start'] = np.array(clip_outro(path, meta.get('duration'), work_dir) or 0, float)
         sig['chapter_cuts'] = np.array(chapter_cuts(meta), float).reshape(-1, 2)
-        sig['town_scene'] = np.array(town_scene_track(path, meta.get('duration'), work_dir), float).reshape(-1, 2)
+        road = {}
+        sig['town_scene'] = np.array(town_scene_track(path, meta.get('duration'), work_dir, road),
+                                     float).reshape(-1, 2)
+        sig['road_scene'] = np.array(sorted(road.items()), float).reshape(-1, 2)
         sig['night_scene'] = np.array(night_scene_track(path, sig, work_dir), float).reshape(-1, 2)
         sig['night_clip'] = np.array(night_clip_track(path, meta.get('duration'), work_dir), float).reshape(-1, 2)
         lit = np.array(light_spots_track(path, meta.get('duration')), float).reshape(-1, 3)
@@ -14951,6 +14999,10 @@ ONE_PLACE_HIGHWAY = {**PARAMS, 'quiet_min_s': 600}
 # one-town videos whose street signal says highway this share of the time, by day, with CLIP seeing no town and in a
 # town under METRO_POP, the reviewer rejected 739 min (33 videos) and approved 32 (5)
 ALL_HIGHWAY_SHARE = 0.95
+# ... and a one-town video the road probe has read (road_scene) loses the open road it sees, as a drive between towns
+# does (user, 2026-12-26: "Apply the highway check to one-town videos too"), outside a city of METRO_POP as above.
+# On the frames of 100 reviewed one-town videos it cuts 71% of the open road and 1.5% of the town frames; of their
+# 29.6 h approved (5.9 h open road by the labels), 3.8 h of road and 0.3 h of town
 
 
 def all_highway(sig):
@@ -15009,18 +15061,21 @@ def motorway_only(p, sig_path):
 def one_place_segments(p, sig_path):
     """The segments of a proposal p all in one town, proposed again from its signals without the rural and highway
     cuts (ONE_PLACE: a quiet street of the town is no rural driving), but with the long ones of a highway or road
-    trip title (ONE_PLACE_HIGHWAY) outside a city of METRO_POP; p's note keeps only those cuts."""
+    trip title (ONE_PLACE_HIGHWAY) outside a city of METRO_POP, and there with the open road the road probe sees
+    (PARAMS) where it has read the video; p's note keeps only those cuts."""
     title = p.get('title') or ''
     loc = ((p.get('entries') or [{}])[0].get('locality')) or []
     big = _populations(add_video._mtime_ns(add_video.FILE_PATH)).get(tuple(loc), 0) >= METRO_POP
     highway = bool(HIGHWAY_TITLE.search(title) or motorway_title(title)) and not big
     sig = load_signals(sig_path, title)
     every = not big and all_highway(sig)
-    segments, notes = night_from_title(*propose(sig, PARAMS if every else ONE_PLACE_HIGHWAY if highway else ONE_PLACE),
-                                       sig, title)
-    p['note'] = re.sub(r'; (?:rural|highway) driving \d+-\d+s(?: \(cut: [^)]*\))?', '', p.get('note') or '')
-    if (kept := [n for n in notes if re.fullmatch(r'(?:rural|highway) driving \d+-\d+s', n)]):
-        why = 'highway by day nearly all through, no town seen' if every else '10+ min, a highway or road trip title'
+    seen = not big and len(sig.get('road_scene', ())) > 0
+    params = PARAMS if every or seen else ONE_PLACE_HIGHWAY if highway else ONE_PLACE
+    segments, notes = night_from_title(*propose(sig, params), sig, title)
+    p['note'] = re.sub(rf'; {QUIET_NOTE} \d+-\d+s(?: \(cut: [^)]*\))?', '', p.get('note') or '')
+    if (kept := [n for n in notes if re.fullmatch(rf'{QUIET_NOTE} \d+-\d+s', n)]):
+        why = 'highway by day nearly all through, no town seen' if every else \
+            'no town in view' if seen else '10+ min, a highway or road trip title'
         p['note'] = f"{p['note']}; {'; '.join(kept)} (cut: {why})".lstrip('; ')
     return segments
 
@@ -15035,8 +15090,8 @@ def drive_segments(p, sig_path):
     title = p.get('title') or ''
     sig = load_signals(sig_path, title)
     segments, notes = night_from_title(*propose(sig, PARAMS), sig, title)
-    p['note'] = re.sub(r'; (?:rural|highway) driving \d+-\d+s(?: \(cut: [^)]*\))?', '', p.get('note') or '')
-    if (kept := [n for n in notes if re.fullmatch(r'(?:rural|highway) driving \d+-\d+s', n)]):
+    p['note'] = re.sub(rf'; {QUIET_NOTE} \d+-\d+s(?: \(cut: [^)]*\))?', '', p.get('note') or '')
+    if (kept := [n for n in notes if re.fullmatch(rf'{QUIET_NOTE} \d+-\d+s', n)]):
         p['note'] = f"{p['note']}; {'; '.join(kept)} (cut: the road between the chapters' towns)".lstrip('; ')
     return segments
 
@@ -15556,7 +15611,7 @@ def process_channel(url, country, out_dir, pause_s=15, limit=None, download=True
                 # ... and a short piece between two rural or highway stretches is no town on the way (1Rz63qdJN38
                 # 17:21-20:08; user, 2026-10-16): in reviewed videos with a highway title, of 31 such pieces up to
                 # HIGHWAY_GAP_S 30 were rejected (of 147 in other videos 44 approved: those stay)
-                found = re.findall(r'(?:rural|highway) driving (\d+)-(\d+)s', '; '.join(notes))
+                found = re.findall(rf'{QUIET_NOTE} (\d+)-(\d+)s', '; '.join(notes))
                 spans = [(int(a), int(b)) for a, b in found]
                 gaps = [g for g in segments if g['end'] - g['start'] <= HIGHWAY_GAP_S
                         and any(abs(b - g['start']) <= 3 for _, b in spans)
@@ -19736,7 +19791,7 @@ TIMED_STEPS = ('fetch_metadata', 'download_low_res', 'signals', 'skip_events', '
                'aerial_track', 'driver_clip_track', 'step_bob_track', 'opening_texts', 'rear_camera', 'caption_end',
                'montage_label', 'map_frame', 'read_signs', 'head_signs', 'gps_track', 'refine_clock_cuts',
                'side_forward_track', 'off_road_track', 'contact_sheet', 'hd_file', '_hd_fetch', '_yt_dlp', '_clip_run',
-               '_frame_text')
+               '_frame_text', 'road_scene_track')
 STEP_TIMES = {'stack': threading.local(), 'own': Counter(), 'lock': threading.Lock()}
 
 
