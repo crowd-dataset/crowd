@@ -114,7 +114,9 @@ def merge(accepted):
             for col in nested:
                 c[col] = json.dumps(cn[col], separators=(',', ':'))
             aka = items(c, 'locality_aka')
-            c['locality_aka'] = '[' + ','.join(aka + [t['locality']] * (t['locality'] not in aka)) + ']'
+            if t['locality'] not in [c['locality'], *aka]:
+                aka = [*aka, t['locality']]
+            c['locality_aka'] = '[' + ','.join(aka) + ']'
             del rows[by_key[town_key]]
             done.append(f"{t['locality']} -> {c['locality']}")
         out = [lines[0]]
