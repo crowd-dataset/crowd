@@ -36,3 +36,11 @@ def test_other_names_in_latin_letters_only():
     assert add_video.plain_names('Munich', [
         'M\u00fcnchen', '\u041c\u044e\u043d\u0445\u0435\u043d']) == ['M\u00fcnchen']
     assert add_video.plain_names('Hawaii Kai', ['Hawai\u02bbi Kai']) == ['Hawai\u02bbi Kai']
+
+
+def test_other_names_without_the_locality_itself():
+    """A name is not in both cells (user, 2026-12-26); other spellings and an empty field stay."""
+    assert add_video.aka_without_name('[Khiva,Xiva, Xiva]', 'Khiva') == '[Xiva]'
+    assert add_video.aka_without_name('[Khiva]', 'Khiva') == '[]'
+    for cell in ('[Montréal]', '[]', '', None):
+        assert add_video.aka_without_name(cell, 'Montreal') == cell
