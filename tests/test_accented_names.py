@@ -26,3 +26,13 @@ def test_nothing_added():
     assert names('Montréal', 'CA', 'Montréal') == []
     assert add_video.accented_names('Montreal', 'CA', None, 45.0, 20.0) == []
     assert add_video.accented_names('Montreal', 'CA', {'geonames': []}, None, None) == []
+
+
+def test_other_names_in_latin_letters_only():
+    """Samyang got its Korean spelling as another name (jRBjhOzxo-0; user, 2026-12-26: only names in Latin letters)."""
+    assert add_video.plain_names('Samyang', ['\uc0bc\uc591\ub3d9', 'Samyang-dong']) == [
+        'Samyang-dong', 'Samyang dong']
+    assert add_video.plain_names('Tafraoute', ['Tafraoute \u062a\u0627\u0641\u0631\u0627\u0648\u062a']) == []
+    assert add_video.plain_names('Munich', [
+        'M\u00fcnchen', '\u041c\u044e\u043d\u0445\u0435\u043d']) == ['M\u00fcnchen']
+    assert add_video.plain_names('Hawaii Kai', ['Hawai\u02bbi Kai']) == ['Hawai\u02bbi Kai']
