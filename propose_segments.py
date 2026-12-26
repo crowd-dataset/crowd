@@ -7945,6 +7945,22 @@ ROAD = re.compile(r'\b(?:blvd|boulevard|st|street|ave|avenue|rd|road|dr|drive|fw
                   r'junction|exit|interchange|ramp|route|loop|line|'
                   # Japanese for avenue and road: "Wakamiya Oji" is no town of Oji (-VqR0H2f-JY)
                   r'oji|ōji|dori|dōri|kaido|kaidō)\b', re.I)
+
+
+def town_chapters(meta):
+    """video_chapters, each by its town where a list of streets gives it in a column of its own: "00:53 - Fabregat St.
+    | Ramat-Gan", "05:23 - Yitshak Rabin Rd. | Giv’atayim", "08:17 - Hashalom Rd. | Tel-Aviv" were three roads and no
+    town, so the drive came with no locality (76bSd-MwixE; user, 2026-12-26: "drive between 2 towns"). A column of
+    towns has most of the chapters and repeats its few names; one of streets does neither."""
+    chapters = video_chapters(meta)
+    column = [[x.strip() for x in name.split('|')] for _, name in chapters]
+    towns = [x[1] for x in column if len(x) == 2 and all(x)]
+    if len(towns) < 3 or len(towns) < 0.8 * len(chapters) or len(set(towns)) > len(towns) / 2 \
+            or any(ROAD.search(x) for x in towns):
+        return chapters
+    return [(t, x[1] if len(x) == 2 and all(x) else name) for (t, name), x in zip(chapters, column)]
+
+
 # ("Start of the tour in Schüpfheim": ekZtkOZ4Wnc)
 CHAPTER_PREFIX = re.compile(r'^(?:(?:start(?:ing)?|finish(?:ing)?|end(?:ing)?) of the (?:tour|drive|trip|ride|route) '
                             r'(?:in|at|from)|'
@@ -11639,7 +11655,7 @@ def multi_city(meta, df, home=None):
     # with the title's: "Pacific Coast in Los Angeles" whose chapters reach Malibu (5Du7Q0t-8Ns)
     # (a stretch of no locality, an open road chapter, is None: injamaica's single-city batches crashed on it from
     # 2026-12-11, three videos each, on lin4080)
-    named = {tuple(x) for _, _, x in chapter_localities(video_chapters(meta), df) if x}
+    named = {tuple(x) for _, _, x in chapter_localities(town_chapters(meta), df) if x}
     named |= {tuple(loc)} if loc else set()
     if len(named) >= 2:
         return f'its chapters name {len(named)} localities ({", ".join(sorted(n[0] for n in named))})'
@@ -13959,10 +13975,16 @@ class ChapterTowns:
         self.regions = {_name_key(x.name) for x in _subdivisions(_iso2(around[2]))} \
             | {_name_key(x) for x in add_video.US_STATE_CODES}
 
+    @staticmethod
+    def _key(name):
+        """A name's key, hyphens as spaces and no apostrophes: "Ramat-Gan" is OpenStreetMap's Ramat Gan, "Giv’atayim"
+        its Givatayim (76bSd-MwixE; user, 2026-12-26)."""
+        return ' '.join(re.sub(r"['’ʼ`]", '', re.sub(r'[-‐‑–]', ' ', _name_key(str(name)))).split())
+
     def _titled(self):
         """(name keys of the chapters that are places, no roads, those of them the title names)."""
-        keys = {_name_key(place) for x in self.chapters if (place := chapter_place(x)) and not ROAD.search(x)}
-        title = _name_key(self.title)
+        keys = {self._key(place) for x in self.chapters if (place := chapter_place(x)) and not ROAD.search(x)}
+        title = self._key(self.title)
         return keys, {k for k in keys if re.search(rf'(?<!\w){re.escape(k)}(?!\w)', title)}
 
     def _listed(self, name):
@@ -13982,9 +14004,13 @@ class ChapterTowns:
         several towns, that town has a chapter too, and OpenStreetMap has the place as the town at its point (Portëz,
         3 km from Fier, before the chapter "Fier" of "DIMAL - ROSKOVEC - FIER"; a barangay's town there is its city,
         and "Zvornik - Bosna i Hercegovina" stays Zvornik in its villages Divič and Kula Grad, as reviewed)."""
-        home, (keys, titled) = _name_key(self.home[0]), self._titled()
-        return len(titled) >= 2 and home in keys and _name_key(place) != home and bool(
-            (h := _osm_reverse(round(lat, 4), round(lon, 4))) and h[0] and _name_key(h[0]) == _name_key(place))
+        home, (keys, titled) = self._key(self.home[0]), self._titled()
+        if len(titled) < 2 or home not in keys or self._key(place) == home \
+                or not (h := _osm_reverse(round(lat, 4), round(lon, 4))) or not h[0]:
+            return False
+        # (a town the title names too, which the map gives in its own script only: "Ramat-Gan" is "רמת גן")
+        return self._key(h[0]) == self._key(place) or bool(
+            self._key(place) in titled and h[4] in ('city', 'town') and not re.search('[A-Za-z]', _name_key(h[0])))
 
     def _km(self):
         return int(min(LEG_KMH * 3, max(CHAPTER_STOP_KM, (self.when - self.since) / 3600 * LEG_KMH)))
@@ -14010,7 +14036,10 @@ class ChapterTowns:
         if _name_key(place) in self.regions or title_countries(place):
             return None
         km = self._km()
-        if not (hit := _town_near(place, self.around, km, True)) or _name_key(hit[0]) != _name_key(place):
+        hit = _town_near(place, self.around, km, True)
+        if not hit and (plain := re.sub(r"(?<=\w)['’ʼ`](?=\w)(?![sS]\b)", '', place)) != place:  # ("Giv’atayim")
+            place, hit = plain, _town_near(plain, self.around, km, True)
+        if not hit or self._key(hit[0]) != self._key(place):
             return None
         loc = town_near(place, self.around, self.df, km, True)
         self.around, self.since = (*self.around[:3], hit[1], hit[2]), self.when
@@ -14123,6 +14152,9 @@ def _mapping_state(osm_state, rows, country, iso=None):
     """An OpenStreetMap state ("Kanagawa Prefecture", "California") as the mapping writes it ("Kanagawa", "CA"),
     else None. iso: its ISO 3166-2 code when known ("CH-LU" for "Lucerne")."""
     if not osm_state:
+        return None
+    # (none in a country whose localities, five or more, all have none: Israel's Ramat Gan; user, 2026-12-26)
+    if rows is not None and len(rows) >= 5 and rows['state'].isna().all():
         return None
     if country == 'United States':
         return add_video.US_STATE_CODES.get(osm_state.lower())
@@ -14519,7 +14551,7 @@ def locate_now(p, df, home, sig_path=None, meta=None, boilerplate=frozenset()):
             and not es[0].get('gps'):
         guess = es[0]['locality']
         near_home = (lambda name: town_near(name, home, df)) if home else None
-        stretches = chapter_localities(video_chapters(meta), df, near_home)
+        stretches = chapter_localities(town_chapters(meta), df, near_home)
         others = {tuple(x[2]) for x in stretches} - {tuple(guess)}
         at = _locality_anchor(guess, df)
         if at and others and all((o := _locality_anchor(list(x), df))
@@ -14532,7 +14564,7 @@ def locate_now(p, df, home, sig_path=None, meta=None, boilerplate=frozenset()):
     if meta and len(es) == 1 and not es[0].get('locality') and not p.get('route'):
         e = es[0]
         near_home = (lambda name: town_near(name, home, df)) if home else None
-        stretches = chapter_localities(video_chapters(meta), df, near_home)
+        stretches = chapter_localities(town_chapters(meta), df, near_home)
         if len(stretches) == 1:
             e['locality'], e['guessed'] = stretches[0][2], True
             p['note'] = f"{p['note']}; locality {stretches[0][2][0]} from the chapters".lstrip('; ')
@@ -15521,7 +15553,7 @@ def process_channel(url, country, out_dir, pause_s=15, limit=None, download=True
             # ... none: the first town of the chapters in the one country the title names ("Germany & Benelux 2023
             # Part 19 Dreis Tiefenbach - Bad Berleburg", its chapters 11 towns, had no locality: _rIglwjYAg8)
             if not base and len(named := title_countries(p['title'])) == 1 and (code := _iso2(named[0])):
-                base = next(([h[0], None, named[0]] for _, n in video_chapters(metas[p['video']])
+                base = next(([h[0], None, named[0]] for _, n in town_chapters(metas[p['video']])
                              if (pl := chapter_place(n)) and (h := _osm_place(pl, (code,))) and h[0]
                              and h[4] is not None), None)
             # (a town not in the mapping yet where OpenStreetMap has it: Bs8KDqeeSEE's "DRIVE TO SION", its chapters
@@ -15532,13 +15564,13 @@ def process_channel(url, country, out_dir, pause_s=15, limit=None, download=True
                 near_town = partial(_end_or_town, ends=named_ends, around=(*base[:3], a0[3], a0[4]), df=df)
             # ... elsewhere, when at least two chapters are just place names, those towns (ChapterTowns; user,
             # 2026-12-01: "it happens quite often that offered video does [not] take into account chapter names")
-            elif base and sum(bool(chapter_place(n)) for _, n in video_chapters(metas[p['video']])) >= 2 \
+            elif base and sum(bool(chapter_place(n)) for _, n in town_chapters(metas[p['video']])) >= 2 \
                     and (a0 := _locality_anchor(base, df) or (
                         (h := _osm_place(base[0], (_iso2(base[2]),))) and h[4] is not None
                         and (*base[:3], h[4], h[5]))) and a0[3] is not None:
                 near_town = ChapterTowns(named_ends, (*base[:3], a0[3], a0[4]), df, p['title'])
             leg = TITLE_LEG.search(p.get('drive_title') or p['title'])
-            stretches = chapter_localities(video_chapters(metas[p['video']]), df[reach], near_town,
+            stretches = chapter_localities(town_chapters(metas[p['video']]), df[reach], near_town,
                                            near=at[3:5] if at else None, first=start or titled, open_road=bool(ends),
                                            leg=leg.groups() if leg else None)
             if signs_from and len(stretches) < 2:
