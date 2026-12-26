@@ -939,6 +939,14 @@ def latin_names(names):
     return list(dict.fromkeys(n for n in kept if any(ch.isalpha() for ch in n)))
 
 
+def aka_without_name(cell, locality):
+    """A locality_aka cell "[a,b]" without the locality's own name and repeats (user, 2026-12-26: "don't duplicate
+    exactly the same value"), as it is without any."""
+    names = cell.strip()[1:-1].split(',') if isinstance(cell, str) and re.fullmatch(r'\[.*\]', cell.strip()) else []
+    kept = [n for n in dict.fromkeys(n.strip() for n in names) if n != str(locality).strip()]
+    return cell if len(kept) == len(names) else f"[{','.join(kept)}]"
+
+
 def plain_names(locality, aka):
     """A locality's other names aka, those in Latin letters, with its plain spellings added."""
     aka = [n for n in latin_names(aka) if n != locality]
@@ -1372,7 +1380,7 @@ def _form():
             population_country = request.form.get('population_country')
             traffic_mortality = request.form.get('traffic_mortality')
             continent = request.form.get('continent')
-            locality_aka = request.form.get('locality_aka')
+            locality_aka = aka_without_name(request.form.get('locality_aka'), locality)
             literacy_rate = request.form.get('literacy_rate')
             avg_height = request.form.get('avg_height')
             med_age = request.form.get('med_age')
