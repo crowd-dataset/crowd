@@ -929,9 +929,19 @@ def accented_names(locality, iso2_code, data, lat, lon):
     return names[:1]
 
 
+def latin_names(names):
+    """names without what is in another alphabet, accents and umlauts kept: Samyang got its Korean spelling too
+    (jRBjhOzxo-0; user, 2026-12-26: "just different names in latin"). Of a name in two alphabets the Latin part."""
+    def latin(ch):  # (the okina of Hawaiian and the ordinals of Portuguese are letters too)
+        return not ch.isalpha() or ch in '\u00aa\u00ba\u02bb\u02bc' or 'LATIN' in unicodedata.name(ch, '')
+
+    kept = (' '.join(w for w in str(n).split() if all(map(latin, w))).strip(' /|-\u2013') for n in names)
+    return list(dict.fromkeys(n for n in kept if any(ch.isalpha() for ch in n)))
+
+
 def plain_names(locality, aka):
-    """A locality's other names aka with its plain spellings added."""
-    aka = list(aka)
+    """A locality's other names aka, those in Latin letters, with its plain spellings added."""
+    aka = [n for n in latin_names(aka) if n != locality]
     # letters that are no letter plus accent come apart by hand: Đồng Lê is Dong Le, Lee’s Summit Lee's Summit
     # (both were left without a plain name; user, 2026-10-17)
     plain = _plain_name(locality)
