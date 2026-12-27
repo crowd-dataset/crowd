@@ -9126,9 +9126,22 @@ def osm_aka(locality, country):
         names += [x.strip() for x in (tags.get('alt_name') or '').split(';')
                   if x.strip() and not any(ch.isalpha() and ord(ch) > 0x24f and not 0x1e00 <= ord(ch) <= 0x1eff
                                            for ch in x) and ',' not in x]
-        if aka := list(dict.fromkeys(x for x in names if x and x != locality)):
+        if aka := list(dict.fromkeys(x for x in names if x and x != locality and not town_form(x, locality))):
             return aka
     return []
+
+
+# what kind of place a town is, before its name ("Village of Lake Grove", Croatian "Općina Orebić"): see town_form
+TOWN_FORM = re.compile(r'^(?:the\s+)?(?:(?:[a-z]+\s+)?(?:city|town|village|hamlet|township|municipality|borough|'
+                       r'district|county|parish|commune)\s+of|op[ćc]ina|op[šs]tina|grad|gmina|gemeinde|gemeente|'
+                       r'comune\s+di|commune\s+de)\s+(?=\S)', re.I)
+
+
+def town_form(name, locality):
+    """Whether a town's other name is only its own with the kind of place before it: "Village of Lake Grove" is no
+    other name of Lake Grove (yeAU8F6pBcI; user, 2026-12-27: "no need to add forms like Village of")."""
+    bare = TOWN_FORM.sub('', name or '')
+    return bare != name and _name_key(bare) == _name_key(locality)
 
 
 # the languages a country writes its towns' names in (osm_aka)
@@ -9145,7 +9158,7 @@ DISTRICT_TYPES = {'district', 'city_district', 'county', 'borough', 'suburb'}
 # a title that opens on its town and a colon, the streets driven after it: "Dashcam Beelden Tiel: Parkeergarage
 # Westluidense Poort 》Nieuwe Tielseweg 》N834." (DU_xCOwMZHQ, wegeninnederlanddutchroadvideo; user, 2026-12-23: "city in
 # title", proposed with no locality: the garage and the street are places too, and two places decide nothing)
-COLON_TOWN = re.compile(r"^\W*(?P<cam>(?i:dash ?cam)(?:\s+(?i:beelden|video|footage))?\s+)?"
+COLON_TOWN = re.compile(r"^\W*(?P<cam>(?i:dash ?cam(?:\s+(?:beelden|video|footage))?|wegvideo)\s+)?"
                         r"(?P<town>['’]?[^\W\d_][^:;|,!?》→()]{1,40}?)\s*(?:\([^)]*\)\s*)?:\s*(?P<rest>[^\s\d].*)$")
 COLON_ROUTE = re.compile(r'》|→|➡|➜|⟩|-+>|(?i:weg|straat|laan|dreef|plein|singel|gracht|kade|straße|strasse)\b')
 # ... not a motorway drive that starts by the town: "Soesterberg: A28 Toerit Soesterberg ----》Knooppunt Hoevelaken"
@@ -11348,6 +11361,31 @@ PART_OF_TOWN = {'north', 'south', 'east', 'west', 'noord', 'zuid', 'oost', 'nord
 MONTH_WORD = re.compile(r"\b(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\b", re.IGNORECASE)
 ROAD_PAIR = re.compile(rf"({_DASH_WORD}(?: {_DASH_WORD}){{0,2}})\s*[-–—]\s*([A-Z]{{1,2}}-?\d{{1,4}})\s*[-–—]\s*"
                        rf"({_DASH_WORD}(?: {_DASH_WORD}){{0,2}})\b")
+# a Dutch road video's towns joined by a hyphen: "Wegvideo Houten- Nieuwegein: Industrieterrein ...", "Wegvideo Baarn-
+# Hilversum Via: ..." (see road_video_pair)
+ROAD_VIDEO = re.compile(r'^\W*(?:dash ?cam\s+beelden|wegvideo)\s*:?\s+(?P<towns>.+)$', re.I)
+ROAD_VIDEO_END = re.compile(r'\s*(?::|[.(》|,‚]|\b(?:via|aansluiting|aansluitend|toerit|afrit|rondrit)\b)', re.I)
+
+
+def road_video_pair(title):
+    """(A, B) of a Dutch road video's title of two towns or more joined by hyphens, the first and the last: "Wegvideo
+    Houten- Nieuwegein: Industrieterrein Het Rondeel-Industrieterrein De Wiers." (5_BzuXmOAtw, wegeninnederland-
+    dutchroadvideo, was Urk from its description's street De Staart; user, 2026-12-27), else None. Not one town's name
+    ("Etten-Leur") nor a part of a town ("Amersfoort-Noord"): one of them is a town of the mapping, or the title says
+    the roads between them ("Via ...")."""
+    if not (m := ROAD_VIDEO.match(title or '')):
+        return None
+    core = ROAD_VIDEO_END.split(m['towns'])[0].strip()
+    # (the hyphen of "'s-Hertogenbosch" joins no towns)
+    stops = [x.strip() for x in re.split(r"(?<!['’]s)\s*[-–—]+\s*", core)]
+    if not 2 <= len(stops) <= 4 or core.lower() in _all_mapping_names() \
+            or any(not re.match(r"['’]?[^\W\d_]", x) or re.search(r'\d', x) or x.lower() in {*PART_OF_TOWN, 'vesting'}
+                   for x in stops):
+        return None
+    known = any(x.lower() in _all_mapping_names() for x in (stops[0], stops[-1]))
+    return (stops[0], stops[-1]) if known or re.search(r'\bvia\b', title, re.I) else None
+
+
 DRIVE_LINES = 10  # a description's first lines that may name the drive
 # ... in a line of its own that is only that: "Location: Minokamo to Yaotsu,Gifu,Japan" (a sentence like "Take a ride
 # down International Drive to ..." or "Make a one time donation" is none)
@@ -11669,7 +11707,8 @@ TITLE_PARTS = re.compile(r'\s+[-–—|]\s+|,\s+|\s*\|\s*')  # a title's parts: 
 
 
 ARROW = re.compile(r'\s*(?:→|->|⇒)\s*')
-DASHCAM_LEAD = re.compile(r'^\W*dash ?cam(?:\s+(?:beelden|video|footage))?\s+(?:nabij\s+)?', re.I)
+DASHCAM_LEAD = re.compile(r'^\W*(?:dash ?cam(?:\s+(?:beelden|video|footage))?|wegvideo)\s*:?\s+(?:nabij\s+)?',
+                          re.I)
 
 
 # a title opening with a town in its state, province or country, to another town: "Jasper Town in Alberta Canada to
@@ -11712,7 +11751,7 @@ def drive_title(title, description, channel=None):
         stops = [x.strip(' .') for x in re.split(r'\s*→\s*', DASHCAM_LEAD.sub('', title))]
         if ':' not in title and len(stops) >= 2 and stops[0] and stops[-1]:
             return f'from {stops[0]} to {stops[-1]}'
-    if ends := bus_title_ends(title, channel):
+    if ends := bus_title_ends(title, channel) or road_video_pair(title):
         return f'from {ends[0]} to {ends[1]}'
     if stops := arrow_stops(title):  # the first stop to the last (drive_via: the ones between)
         return f'from {stops[0]} to {stops[-1]}'
@@ -12492,6 +12531,46 @@ def split_pair(p, df, home):
     return True
 
 
+TEXT_PLACE_KM = 40  # see title_over_text
+
+
+def title_over_text(title, placed, df):
+    """placed (place_locality's [locality, phrase] of a description), or the mapping's town the title names when that
+    is over TEXT_PLACE_KM from it: "De Staart", a street of Houten in its description's route, was a quarter of Urk,
+    70 km away (5_BzuXmOAtw; user, 2026-12-27). All 35 such reviewed videos were approved in the title's town. Not one
+    named by another name than the title's ("I" is Zasavica I)."""
+    if not placed or not (titled := _title_locality(title, df, exact_case=True)) \
+            or _name_key(titled[0]) not in _name_key(title):
+        return placed
+
+    def at(loc):
+        row = add_video.get_existing_locality_row(df, *loc)[1]
+        if row is not None:
+            return float(row['lat']), float(row['lon'])
+        hit = _osm_place(loc[0], (_iso2(loc[2]),))
+        return (hit[4], hit[5]) if hit and hit[4] is not None else None
+
+    a, b = at(titled), at(placed[0])
+    return (titled, titled[0]) if a and b and _km(*a, *b) > TEXT_PLACE_KM else placed
+
+
+def state_country(title, home):
+    """'United States' when a title of a channel or batch at home elsewhere (home, its country) names no country but
+    writes a US state's name, or its code after a comma: "What's Life Really Like in Dothan, Alabama?" from a channel
+    down as Dutch was looked for in the Netherlands and near it only, and became Rostock, "New Haven, Connecticut"
+    Eastbourne (c7wCQ6ZX3aE, 65m-oPtd72k, dsnevada911; user, 2026-12-27: "city in title"). Not Georgia from Georgia,
+    nor a bare code ("SC Voždovac", "MT Haryono"): all 16 of 197 reviewed titles with a state not approved in the US
+    were such; of the 167 read here one was not ("riding scooter, SC Voždovac"), left out by the capital before it."""
+    codes = {c for c in title_states(title or '') if not (home == 'Georgia' and c == 'GA')} \
+        if home and home != 'United States' else ()
+    if not codes or title_countries(title or ''):
+        return None
+    text = english_states(title or '')
+    return 'United States' if any(re.search(rf"\b{re.escape(STATE_NAMES[c])}\b|(?-i:\b[A-Z][\w'’.-]*,\s*{c})\b", text,
+                                            re.IGNORECASE)
+                                  for c in codes if c in STATE_NAMES) else None
+
+
 def described_country(title, text):
     """The country the description puts the title's place in: the one country its text names, in the sentence of that
     place ("Kot Addu is a city in the Muzaffargarh District of the Punjab, Pakistan"), when the title names none, else
@@ -12699,6 +12778,9 @@ def own_town_ends(title, df, home, towns):
     return 'from {} to {}'.format(*names) if swapped else title
 
 
+START_KEPT = 0.25  # see split_route
+
+
 def split_route(p, df, home=None, sig_path=None, everywhere=None):
     """Split an untouched one-group proposal of a drive "from A to B" into the localities along its route, the
     driving time spread over them as on the route. Returns whether it was split. sig_path: the video's signals; without
@@ -12718,6 +12800,15 @@ def split_route(p, df, home=None, sig_path=None, everywhere=None):
     t1 = max(s['end'] for s in segs)
     if (legs := chapter_legs(p.get('drive_chapters'))) and split_legs(p, legs, segs, t1, df, home):
         return True
+    # the drive went on over the open road cut after its last segment: timed to that segment's end, Zaandam to
+    # Amsterdam was over in the first minute, the one kept (oeW4RM3t4Us, wegeninnederlanddutchroadvideo; 2026-12-27).
+    # Only when that is in its first START_KEPT: all 9 such reviewed drives were approved in the town they start in,
+    # but of the 31 kept past the middle 28 in a later one, mostly the last (the road goes on after "Cotabato City to
+    # Panatan" got there)
+    end = t1
+    for a, b in re.findall(rf'{QUIET_NOTE} (\d+)-(\d+)s', p.get('note') or ''):
+        end = int(b) if int(a) <= end + 5 < int(b) else end
+    t1 = end if t1 < START_KEPT * end else t1
     sig = np.load(sig_path) if sig_path and os.path.exists(sig_path) else {}
     # a route the description links far from both ends of the town the title gives, in its country, is another
     # drive's (2ebQ8ZKZHIw, "Heading to Kilkenny" linking a route from Kilcock into Dublin; reviewed as Kilkenny); in
@@ -12740,7 +12831,7 @@ def split_route(p, df, home=None, sig_path=None, everywhere=None):
                                      stop_names=p.get('drive_stops'), link_points=links,
                                      known=loc if SEEN_PLACE.search(p.get('note') or '') else None)
     if not shares:
-        return start_town(p, df, home, segs, t1, sig_path)
+        return start_town(p, df, home, segs, max(s['end'] for s in segs), sig_path)
     if all(loc is None for _, _, loc in shares):
         p.pop('entries')
         p['exclude'] = 'rural driving: no town along the route'
@@ -15864,6 +15955,7 @@ def process_channel(url, country, out_dir, pause_s=15, limit=None, download=True
                 vehicle_note += (f'; the camera rolls side to side as on a bicycle ({roll:.1f} degrees): check the '
                                  'vehicle')
         named = title_countries(meta['title'])  # "…hacia Carolina, Puerto Rico": not San Juan, Texas
+        named = named or [c for c in [state_country(meta['title'], country)] if c]  # ... or a US state
         named = named or [c for c in [tag_country(meta)] if c]  # ... or the location tag ("Grčka", above)
         # (a title naming countries, none of them the batch's, is not looked up in the batch's: "Norway & Sweden
         # 2023/24 Part 13 Halhjem - Bergen" from a Dutch channel was Bergen, NH, z9to2vtH18k; user, 2026-12-02)
@@ -15964,8 +16056,8 @@ def process_channel(url, country, out_dir, pause_s=15, limit=None, download=True
             if country in (named := title_countries(meta['title'])):
                 reach = reach & df['country'].isin(named)
             near = early[0]
-            if (said := described_country(meta['title'], own_text(meta.get('description'), boilerplate))) \
-                    and said != country:
+            if (said := state_country(meta['title'], country) or described_country(
+                    meta['title'], own_text(meta.get('description'), boilerplate))) and said != country:
                 reach, near = df['country'] == said, None
             locate_now(plan[vid], df[reach], near, sig_path if analysed else None, meta, boilerplate)
         except Exception as e:  # a lookup gone wrong must not stop the batch; the full step tries again
@@ -16034,7 +16126,7 @@ def process_channel(url, country, out_dir, pause_s=15, limit=None, download=True
             # Poland, where the channel had filmed (gTKo0wLb6Ts; user, 2026-12-06: "Serbia"); elsewhere only when
             # nothing is found there (of 4,413 reviewed titles naming a country, 85 more located right; looking
             # there only lost 8: "Egejska Makedonija" is in Greece, "Jersey City" in New Jersey, "KSA" unread)
-            named = title_countries(p['title'])
+            named = title_countries(p['title']) or [c for c in [state_country(p['title'], country)] if c]
             # ... and only there when it names the channel's own country: "Hamilton Mountain, St Mary, Jamaica" from
             # a Jamaican channel is no Hamilton, ON, where it had filmed, nor its description's "Windsor Road" Windsor,
             # ON
@@ -16206,7 +16298,7 @@ def process_channel(url, country, out_dir, pause_s=15, limit=None, download=True
                 title_reach(df, near_home, p['title']) & ~near_home & (df['country'] != country)
             first = [(df[wider], None)] if wider is not None and wider.any() else []
             # only in the country the description puts the title's place in, when it is another than the channel's
-            told = described_country(p['title'], description)
+            told = state_country(p['title'], country) or described_country(p['title'], description)
             for there, near in [(df[df['country'] == told], None)] if told and told != country else \
                     first + [(df[reach], home)]:
                 for loc, phrase in title_places(p['title'], there, near):
@@ -16276,7 +16368,8 @@ def process_channel(url, country, out_dir, pause_s=15, limit=None, download=True
             found = found or (named and place_locality(named[:3], df[told_reach], home))
             # ... the place YouTube shows above the comments, as the uploader set it, before the description's
             found = found or youtube_location(metas.get(p['video'], {}), df, home)
-            found = found or place_locality(place_phrases(description, limit=3), df[told_reach], home)
+            found = found or title_over_text(p['title'], place_locality(place_phrases(description, limit=3),
+                                                                        df[told_reach], home), df[told_reach])
             # ... else the district on most of the number plates read (in the country the title names, else the
             # channel's)
             found = found or plate_locality(os.path.join(out_dir, f"{p['video']}_signals.npz"), df, home,
@@ -19169,7 +19262,8 @@ def review(plan_path, port=None):
                 return named[0]
             text = (read_meta(os.path.join(plan_dir, f"{p['video']}_meta.json")) or {}).get('description') or ''
             said = title_countries(text) if many else []
-            return described_country(p.get('title'), text) or (said[0] if len(said) == 1 else usual)
+            return state_country(p.get('title'), usual) or described_country(p.get('title'), text) \
+                or (said[0] if len(said) == 1 else usual)
         video_country = {p['video']: start_country(p) for p in plan if p['video'] in open_videos}
         local_ready = sorted(f[:-4] for f in os.listdir(local_dir) if f.endswith('.mp4')
                              and not f.endswith(('.dl.mp4', LOCAL_KEPT))) if os.path.isdir(local_dir) else []
