@@ -38,6 +38,9 @@ FILE = common.data_path("video_contributors.csv")
 MAIN = "Pavlo"  # contributor of mapping.csv
 REVIEWERS = ("Shadab", "Olena")  # who else reviews on the hub (its "Reviewing as" switch)
 REVIEWERS_FILE = os.path.join(common.data_dir, "video_reviewers.csv")
+# the GitHub accounts of REVIEWERS (GitHub's own no-reply address), named as co-author of what they push from the hub.
+# Not as its author: the credits read that (account_owner), and a push also takes what others applied since the last
+CO_AUTHORS = {"Shadab": "Md Shadab Alam <88769183+Shaadalam9@users.noreply.github.com>"}
 # a bracketed, comma-separated list of 11-character YouTube video IDs, e.g. [abcdEFGH123,ZYXW-_98765]
 VIDEO_LIST = re.compile(r"\[((?:[A-Za-z0-9_-]{11},?)+)\]")
 VIDEO_URL = re.compile(r"(?:watch\?v=|youtu\.be/)([A-Za-z0-9_-]{11})")  # the first versions stored YouTube links

@@ -26,7 +26,7 @@ import urllib.request
 
 import pandas as pd
 
-from flask import Flask, jsonify, redirect, render_template_string, request
+from flask import Flask, has_request_context, jsonify, redirect, render_template_string, request
 
 import add_video
 import common
@@ -801,6 +801,15 @@ def git(*args, check_tree=False, **kw):
     return r.stdout.strip() if r.returncode == 0 else ''
 
 
+def co_author():
+    """The last lines of the message of a commit pushed from the hub by another reviewer than Pavlo ("Reviewing as"):
+    GitHub then shows them beside Pavlo, whose account commits here. '' for Pavlo, a reviewer without an account in
+    contributors.CO_AUTHORS and pushes by a job."""
+    who = request.cookies.get('reviewer') if has_request_context() else None
+    account = contributors.CO_AUTHORS.get(who)
+    return f'\n\nCo-authored-by: {account}' if account else ''
+
+
 def commit_to_github(files, message):
     """Commit these files as they are here onto GitHub's main and push: the commit is built from origin/main with only
     these files replaced, so this checkout's other files and branch are left as they are. Returns the commit, or None
@@ -830,7 +839,7 @@ def commit_to_github(files, message):
         git('update-index', '--add', '--cacheinfo', f'{mode},{b},{f}', env=env)
     tree = git('write-tree', env=env)
     os.remove(index)
-    commit = git('commit-tree', tree, '-p', 'origin/main', '-m', message)
+    commit = git('commit-tree', tree, '-p', 'origin/main', '-m', message + co_author())
     git('push', '-q', 'origin', f'{commit}:refs/heads/main')
     if MAPPING in blobs:
         record_pushed(blobs[MAPPING])
