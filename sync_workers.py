@@ -344,25 +344,10 @@ def sync(host):
         # the reviews here say the channel opens with highlights: the worker starts its videos after them
         if local and ps.montage_channel({q['video']: q for q in local}, os.path.join(rc.ROOT, name)):
             ssh(host, f'touch {rem}/_output/proposals/{name}/{ps.MONTAGE_MARK}')
-        # videos marked sped up or with ghosts in review here go back to the worker when they reject the channel
-        # (ps.marks_reject: not two among many approved, user 2026-12-21), and it stops it there; a mark taken off
-        # here, or no longer rejecting, comes off there too (user, 2026-12-18: one marked by mistake)
-        for key in ps.CHANNEL_MARKS:  # walks and slowed down stay here (labels; user, 2026-12-21)
-            marked = sorted(ps.marks_reject(local, key))
-            if set(marked) != {q['video'] for q in plan if q.get(key)}:
-                ssh(host, f"cd {rem} && .venv/bin/python -c \"import json, propose_segments as ps\n"
-                          f"path = '_output/proposals/{name}/plan.json'\n"
-                          f"with ps.plan_lock(path):\n"
-                          f"    plan = json.load(open(path))\n"
-                          f"    for q in plan:\n"
-                          f"        q[{key!r}] = q['video'] in {marked!r}\n"
-                          f"    json.dump(plan, open(path + '.tmp', 'w'), indent=1)\n"
-                          f"    __import__('os').replace(path + '.tmp', path)\"")
-                print(f'{host}: {name}: {len(marked)} videos marked {ps.REVIEW_MARKS[key][0]} sent')
         mine = state.get(url, {})
         # the review state lives here: a channel reviewed (or marked on the sheet) here stays so
         keep = (mine.get('status') in ('reviewed', 'marked') and c.get('status') == 'to review'
-                or mine.get('status') == 'rejected')  # rejected here (videos marked sped up or with ghosts in review)
+                or mine.get('status') == 'rejected')  # rejected here
         state[url] = {**mine, **c, 'host': host, **({'status': mine['status']} if keep else {})}
         print(f'{host}: {name} ({c.get("status")}): {added} new or updated videos')
     rc.save_state(state)
