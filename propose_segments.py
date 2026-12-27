@@ -16878,6 +16878,22 @@ def apply_segments(video_id, locality, state, country, segments, vehicle_type, u
             raise RuntimeError(f'{video_id} {seg}: {msg}')
 
 
+def move_applied(locality, at, videos):
+    """The mapping row of a locality a batch has added, put at (lat, lon): its marker was moved during or after the
+    Apply that made it, which reached only the plan (Caledon, RZwpv4TzU38; user, 2026-12-27). Only a row holding none
+    but these videos of the batch: another's place is not for this page to move. Returns what to tell the reviewer."""
+    with plan_lock(add_video.FILE_PATH):
+        df = add_video.load_csv(add_video.FILE_PATH)
+        i, row = add_video.get_existing_locality_row(df, *locality)
+        if row is None:
+            return f'⚠ the mapping has no {locality[0]}: not moved there'
+        if set(add_video._parse_flat_list_cell(row['videos'])) - set(videos):
+            return f'⚠ {locality[0]} has other videos in the mapping: not moved there'
+        df.at[i, 'lat'], df.at[i, 'lon'] = at
+        add_video.save_csv(df, add_video.FILE_PATH)
+    return 'moved in the mapping too'
+
+
 SIGN_NOTE = re.compile(r'localities from the (?:town signs|on-screen labels) \(check them\): ([^;]*)')
 SIGN_SHOWN = 4  # sign frames shown under a locality at most
 
@@ -18196,16 +18212,23 @@ async function showMap(box, isNew) {
     'placeholder="or paste lat, lon from Google Maps" title="as Google Maps copies them: 52.36760, 4.90410; ' +
     '52°22&#39;03.4&quot;N 4°54&#39;14.8&quot;E; or a Google Maps link"><div class="leafmap"></div>';
   const where = map.querySelector('.where'), paste = map.querySelector('.paste-at');
-  const say = (lat, lon, moved) => where.textContent =
+  const say = (lat, lon, moved, mapping) => where.textContent =
     `new locality at ${lat.toFixed(4)}, ${lon.toFixed(4)}` +
-    (moved ? ' (moved by hand)' : ': drag the marker if it is off');
+    (moved ? ` (moved by hand${mapping ? '; ' + mapping : ''})` : ': drag the marker if it is off');
   say(out.lat, out.lon, out.moved);
   let marker = null, leaf = null;
   const setAt = async (lat, lon) => {
     const res = await fetch('at', { method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ video: box.dataset.video, entry: +box.dataset.entry, lat, lon }) });
-    if (!res.ok) { alert((await res.json()).error); return false; }
-    say(lat, lon, true);
+    const saved = await res.json();
+    if (!res.ok) { alert(saved.error); return false; }
+    let mapping = '';
+    if (saved.applied) {  // Apply has added it already: its row in the mapping moves too (user, 2026-12-27)
+      const r = await fetch('at_mapping', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ video: box.dataset.video, entry: +box.dataset.entry }) }).catch(() => null);
+      mapping = r && r.ok ? (await r.json()).mapping : '⚠ not moved in the mapping: move it again';
+    }
+    say(lat, lon, true, mapping);
     // ... and the drive's map under the video, which places the new locality there (user, 2026-12-08: pasted
     // coordinates left it as it was)
     refreshRoute(box.dataset.video);
@@ -19023,7 +19046,7 @@ def review(plan_path, port=None):
     def take_lock():
         # not Apply: it looks up new localities (WorldPop alone took minutes) and every other click on the page
         # waited behind it (user, 2026-10-24); it takes the lock only to record each segment (mark_applied)
-        if request.method == 'POST' and request.path not in ('/apply', '/hold'):
+        if request.method == 'POST' and request.path not in ('/apply', '/hold', '/at_mapping'):
             key = id(request._get_current_object())
             held[key] = lock = plan_lock(plan_path)
             lock.__enter__()
@@ -19532,6 +19555,11 @@ def review(plan_path, port=None):
             return jsonify(error='no town at those coordinates on OpenStreetMap: type its name'), 404
         return jsonify(locality=loc)
 
+    def applied_videos(plan, locality):
+        """The videos of the plan with an applied segment of this locality."""
+        return {q['video'] for q in plan for e in q.get('entries', [])
+                if e.get('locality') == locality and any(s.get('applied') for s in e['segments'])}
+
     @app.route('/at', methods=['POST'])
     def set_at():
         """Where a new locality is, as dragged on its map: for every group of the plan with that locality."""
@@ -19544,7 +19572,20 @@ def review(plan_path, port=None):
         for e in (e for q in plan for e in q.get('entries', []) if e.get('locality') == loc):
             e['at'] = [round(float(d['lat']), 6), round(float(d['lon']), 6)]
         save(plan)
-        return jsonify(ok=True)
+        return jsonify(ok=True, applied=bool(applied_videos(plan, loc)))  # its row is there already: /at_mapping next
+
+    @app.route('/at_mapping', methods=['POST'])
+    def set_at_mapping():
+        """The marker /at has just moved, for a locality already applied: its mapping row moved there too. A request
+        of its own, without the plan lock (take_lock): the hub takes the mapping's lock and then the plan's."""
+        d = request.get_json()
+        with plan_lock(plan_path):
+            plan = load()
+        e = next((p['entries'][d['entry']] for p in plan if p['video'] == d['video']
+                  and d['entry'] < len(p.get('entries', []))), {})
+        if not e.get('at') or not e.get('locality') or not (done := applied_videos(plan, e['locality'])):
+            return jsonify(error=stale), 409
+        return jsonify(mapping=move_applied(e['locality'], e['at'], done))
 
     @app.route('/route')
     def route_now():
@@ -19877,6 +19918,11 @@ def review(plan_path, port=None):
 
     applying = threading.Lock()  # one Apply at a time on this page (two tabs): a segment is added once
 
+    def marker(video, locality):
+        """Where the locality's marker is in the plan now: it can be moved while Apply runs."""
+        return next((e['at'] for p in load() if p['video'] == video for e in p.get('entries', [])
+                     if e.get('locality') == locality and e.get('at')), None)
+
     def mark_applied(video, locality, seg):
         """The segment applied in the plan as it is now, under the plan lock (decisions made meanwhile stay); False
         when it was changed or applied meanwhile."""
@@ -19957,6 +20003,7 @@ def review(plan_path, port=None):
                         continue
                     apply_state['done'] += 1
                     try:
+                        e['at'] = marker(p['video'], e['locality']) or e.get('at')
                         # where the route put this locality: a new locality is located there, not at a namesake
                         near = next(((lat, lon) for lat, lon, name in (p.get('route') or {}).get('stops', [])
                                      if name == e['locality'][0]), None)
@@ -19978,6 +20025,9 @@ def review(plan_path, port=None):
                     if not mark_applied(p['video'], e['locality'], s):
                         log.append(f"{p['video']} {s['start']}-{s['end']}: added, but changed on the page meanwhile: "
                                    'check it in the mapping')
+                    now = marker(p['video'], e['locality'])
+                    if now and now != e['at']:  # moved while this segment was added, before it was marked applied
+                        move_applied(e['locality'], now, applied_videos(load(), e['locality']))
                     done += 1
                 if done:
                     # city, state and country (user, 2026-10-17), and the vehicle (user, 2026-10-18)
