@@ -2096,6 +2096,11 @@ SIDE_SCENES = (['a road ahead seen through a car windshield', 'a winding road ah
                 'a view out of the side window of a moving car', 'houses at the roadside seen from a car side window',
                 'parked cars seen from the side window of a car', 'a passenger looking out of a car window'], 7)
 SIDE_FRAMES, SIDE_FORWARD = 6, 0.8
+# ... and since 2026-12-27 by the forward probe (view_probe; user: "Train it") where its file is there: the middle of
+# its scores on the same frames at FORWARD_AT or more. Held out by channel, on 752 stretches cut as a side view whose
+# two labelled frames agree, it keeps 93% of the 586 that look ahead and 10% of the 166 that do not; the prompts
+# above at SIDE_FORWARD 66% and 14%
+FORWARD_AT = 0.5
 SIDE_CUT = re.compile(rf'(?:camera not facing forward|{SIDE_SHOT}|camera turned to the side \([^)]*\)) (\d+)-(\d+)s')
 
 
@@ -2133,8 +2138,11 @@ def off_road_track(path, sig, work_dir):
 
 
 def side_forward_track(path, sig, work_dir):
-    """[(start s, end s)] of the side views propose cuts that CLIP sees as the road ahead (see SIDE_FORWARD)."""
+    """[(start s, end s)] of the side views propose cuts that CLIP sees as the road ahead (see FORWARD_AT; without
+    the probe's file SIDE_FORWARD)."""
     stretches = [(int(a), int(b)) for a, b in SIDE_CUT.findall('; '.join(propose(sig)[1]))]
+    if (ask := view_probe_ask('forward')):
+        return _clip_stretches(path, stretches, work_dir, None, SIDE_FRAMES, FORWARD_AT, ask=ask)
     return _clip_stretches(path, stretches, work_dir, SIDE_SCENES, SIDE_FRAMES, SIDE_FORWARD)
 
 
@@ -2145,6 +2153,32 @@ def side_forward_track(path, sig, work_dir):
 # traffic, 10 parked and the rest not stopped at all (dark or empty roads); of 13 of 120 s or more none was a wait.
 # Shown as a hint, reviewers kept 173 of 223 stops of 60-120 s; cut for them, they put 37 of 1,394 back
 KERB_CUT_S = 120
+# ... for signals from before 2026-12-27, whose kerb stops are those the KERB_SCENES prompts saw. Since then
+# kerb_stops asks the kerb probe (view_probe; user, 2026-12-27: "Train it") and keeps its score: a stop is a hint
+# from KERB_HINT and cut where it is sure enough for its length (KERB_SURE: seconds from, score from). Of 2,154
+# stops of 20 s or more labelled on stills (435 parked at the roadside or off the road), held out by channel: of the
+# 412 of 120 s or more half were parked; the probe's cut takes 174, 92% of them parked, and finds 78% of the parked
+# (the prompts' 258, 67% and 83%); of the 855 of 60-120 s 17% were parked; its cut takes 37, 97% parked (the prompts
+# at 0.6, a cut until this morning: 407, 28%), its hint marks 211, 58% parked, 85% of them found; of the 887 under
+# 60 s its hint marks 145, 42% parked (the prompts 271, 21%)
+KERB_HINT = 0.5
+KERB_SURE = ((120, 0.6), (60, 0.9))
+
+
+def kerb_rows(sig):
+    """sig's kerb stops as rows (start s, end s, the kerb probe's score; NaN for stops found by the prompts)."""
+    rows = np.asarray(sig.get('kerb', np.zeros((0, 2))), float)
+    rows = rows.reshape(-1, 3 if rows.ndim == 2 and rows.shape[1] == 3 else 2)
+    return rows if rows.shape[1] == 3 else np.column_stack([rows, np.full(len(rows), np.nan)])
+
+
+def kerb_parked(seconds, score):
+    """Whether a kerb stop of this length is cut: by the probe's score (KERB_SURE), without one from KERB_CUT_S."""
+    if np.isnan(score):
+        return seconds >= KERB_CUT_S
+    return any(seconds >= s and score >= at for s, at in KERB_SURE)
+
+
 # the share of a stretch cut as "camera not facing forward" in which the picture stands still (camera_still) from
 # which it is a hint, not a cut: see propose
 SIDE_STILL = 0.5
@@ -2250,9 +2284,9 @@ def propose(sig, p=PARAMS):
     for a, b in np.asarray(sig.get('lots', np.zeros((0, 2)))).reshape(-1, 2):  # see parking_lots
         keep[int(a * FPS):int(b * FPS)] = False
         notes.append(f'in a parking lot {int(a) // 60}:{int(a) % 60:02d}-{int(b) // 60}:{int(b) % 60:02d}')
-    for a, b in np.asarray(sig.get('kerb', np.zeros((0, 2)))).reshape(-1, 2):  # see kerb_stops
+    for a, b, score in kerb_rows(sig):  # see kerb_stops
         at = f'{int(a) // 60}:{int(a) % 60:02d}-{int(b) // 60}:{int(b) % 60:02d}'
-        if b - a >= KERB_CUT_S:  # parked, most likely: see KERB_CUT_S
+        if kerb_parked(b - a, score):  # parked, most likely: see KERB_SURE
             keep[int(a * FPS):int(b * FPS)] = False
             notes.append(f'parked at the kerb {at}')
         else:
@@ -3630,15 +3664,33 @@ KERB_SCENES = (['a car pulled over at the side of the road', 'a car parked by th
                 'a car waiting in traffic behind another car', 'a car driving on a road'], 3)
 
 
+def view_probe_ask(name):
+    """The view probe `name` ('kerb' or 'forward': view_probe) as a SCENE_SERVER ask; None without its file."""
+    try:
+        import view_probe
+    except ImportError:
+        return None
+    return {'probe': getattr(view_probe, f'{name.upper()}_W').tolist(), 'b': getattr(view_probe, f'{name.upper()}_B')}
+
+
 def kerb_stops(path, sig, work_dir, p=PARAMS, min_s=20):
-    """[(start s, end s)] of the stops of min_s or more inside a video that CLIP sees as pulled over at the kerb
-    (KERB_SCENES, 3 frames, middle score 0.6): a note only. SayBzo1EeJ0's two kerb stops (2:30, 11:40) score
-    0.61-0.84 and its red light 0.16-0.21, but its queue behind a car 0.50-0.61, and waits are what the dataset
-    wants."""
+    """[(start s, end s, score)] of the stops of min_s or more inside a video that the kerb probe (view_probe) sees
+    as out of the traffic, pulled over at the kerb or off the road: the middle of its scores on 3 frames KERB_HINT or
+    more (what propose makes of them: KERB_SURE). Without the probe's file [(start s, end s)] by the prompts
+    (KERB_SCENES, middle score 0.6), as before 2026-12-27: SayBzo1EeJ0's two kerb stops (2:30, 11:40) score
+    0.61-0.84 with them and its red light 0.16-0.21, but its queue behind a car 0.50-0.61, and waits are what the
+    dataset wants."""
     moving = _rolling_median(sig['motion'], p['smooth_s'] * FPS) > p['moving_flow']
     n = len(moving)
     runs = [(a / FPS, b / FPS) for a, b in _runs(~moving) if (b - a) / FPS >= min_s and a > 0 and b < n]
+    if runs and (ask := view_probe_ask('kerb')):
+        return _clip_stretches(path, runs, work_dir, None, 3, at=KERB_HINT, ask=ask, with_score=True)
     return _clip_stretches(path, runs, work_dir, KERB_SCENES, 3, at=0.6) if runs else []
+
+
+def kerb_array(stops):
+    """kerb_stops' rows as the signals keep them: (n, 3) with the probe's scores, else (n, 2)."""
+    return np.array(stops, float).reshape(len(stops), -1) if stops else np.zeros((0, 2))
 
 
 def parked_edges(path, sig, work_dir):
@@ -3680,19 +3732,20 @@ def _clip_scores(path, times, work_dir, scenes, ask=None, also=None):
     return {t: score for (t, _), score in zip(shots, scores)}
 
 
-def _clip_stretches(path, stretches, work_dir, scenes, frames, at=0.9):
+def _clip_stretches(path, stretches, work_dir, scenes, frames, at=0.9, ask=None, with_score=False):
     """The stretches (start s, end s, ...) whose frames CLIP sees as one of scenes' first ones: the middle of the
-    scores of at least half the frames (a frame ffmpeg could not take is left out) is `at` or more."""
+    scores of at least half the frames (a frame ffmpeg could not take is left out) is `at` or more. ask: another
+    SCENE_SERVER ask instead of scenes (a probe); with_score: each stretch with that middle score after it."""
     if not stretches:
         return []
     times = [(k, a + (b - a) * q) for k, (a, b, *_) in enumerate(stretches)
              for q in np.arange(1, frames + 1) / (frames + 1)]
-    got = _clip_scores(path, [t for _, t in times], work_dir, scenes)
+    got = _clip_scores(path, [t for _, t in times], work_dir, scenes, ask=ask)
     shots, scores = [(k, t) for k, t in times if t in got], [got[t] for k, t in times if t in got]
     by = {}
     for (k, _), score in zip(shots, scores):
         by.setdefault(k, []).append(score)
-    return [x for k, x in enumerate(stretches)
+    return [(*x, float(np.median(by[k]))) if with_score else x for k, x in enumerate(stretches)
             if len(by.get(k, [])) >= (frames + 1) // 2 and np.median(by[k]) >= at]
 
 
@@ -6100,7 +6153,7 @@ def light_steps(path, sig, meta, work_dir, sheet_path):
     contact_sheet(path, duration, sheet_path)
     sig['parked'] = np.array(parked_edges(path, sig, work_dir), float).reshape(-1, 2)
     sig['lots'] = np.array(parking_lots(path, sig, work_dir), float).reshape(-1, 2)
-    sig['kerb'] = np.array(kerb_stops(path, sig, work_dir), float).reshape(-1, 2)
+    sig['kerb'] = kerb_array(kerb_stops(path, sig, work_dir))
     sig['intro_end'] = np.array(clip_intro(path, meta.get('duration'), work_dir) or 0, float)
     sig['outro_start'] = np.array(clip_outro(path, meta.get('duration'), work_dir) or 0, float)
     sig['chapter_cuts'] = np.array(chapter_cuts(meta), float).reshape(-1, 2)
@@ -6201,7 +6254,7 @@ def analyse_video(video_id, out_dir, meta=None, signs=False, keep=False, triage=
                                     if CAR_PARK_TITLE.search(meta.get('title') or '') else []), float).reshape(-1, 2)
         sig['parked'] = np.array(parked_edges(path, sig, work_dir), float).reshape(-1, 2)
         sig['lots'] = np.array(parking_lots(path, sig, work_dir), float).reshape(-1, 2)
-        sig['kerb'] = np.array(kerb_stops(path, sig, work_dir), float).reshape(-1, 2)
+        sig['kerb'] = kerb_array(kerb_stops(path, sig, work_dir))
         sig['cross'] = cross_traffic(path, sig)
         sig['cadence'] = np.array(walk_cadence(video_id, sig), float).reshape(-1, 2)
         sig['repeat'] = np.array(repeated_frames(path, meta.get('duration')), float)
