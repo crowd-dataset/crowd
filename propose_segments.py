@@ -17019,7 +17019,7 @@ background:#fff;color:#222;font-size:13px;cursor:pointer}
     {% if likely %}<div class="keys">Likely approvals (✓ likely: nothing doubtful in the note but fades, a stop
       at the kerb, dusk, a cut or a bobbing camera, and this batch is 90%+ approved so far; 98% of such videos
       were approved, 8% of them after an edit): <button class="small" onclick="approveLikely()">Approve
-      all likely ones…</button></div>{% endif %}
+      all likely ones…</button> <span id="likely-count" data-all="{{ likely_left }}"></span></div>{% endif %}
     {% if waiting > open_videos | length %}<div class="keys">Showing {{ open_videos | length }} of {{ waiting }}
       videos left to decide; the next appear as you finish these.</div>{% endif %}
     <button id="apply" disabled>Apply approved segments to the mapping</button>
@@ -17679,10 +17679,25 @@ document.addEventListener('keydown', e => {
   const tod = row.querySelector('button.tod');
   if (tod && (key === 'q' || key === 'w') && tod.classList.contains('night') !== (key === 'w')) toggleNight(tod);
 });
+function likelyRows() {
+  // the undecided segments marked likely on this page: what "Approve all likely ones" would approve
+  return [...document.querySelectorAll('tr.seg.likely')].filter(r =>
+    !r.classList.contains('approve') && !r.classList.contains('reject'));
+}
+function likelyCount() {
+  // beside that button, how many videos it would approve now (user, 2026-12-27: "Show how many likely videos there
+  // are next to the button"), and how many the whole batch has when the page shows only its first ones
+  const el = document.getElementById('likely-count');
+  if (!el) return;
+  const rows = likelyRows(), n = new Set(rows.map(r => r.dataset.video)).size;
+  if (el.dataset.more === undefined) el.dataset.more = Math.max(0, +el.dataset.all - n);  // those not on this page
+  el.textContent = `${n} video${n === 1 ? '' : 's'} (${rows.length} segment${rows.length === 1 ? '' : 's'}) `
+    + `on this page${+el.dataset.more ? `, ${el.dataset.more} more in the batch` : ''}`;
+}
+likelyCount();
 async function approveLikely() {
   // every undecided segment marked likely, after the reviewer says yes (never by itself)
-  const rows = [...document.querySelectorAll('tr.seg.likely')].filter(r =>
-    !r.classList.contains('approve') && !r.classList.contains('reject'));
+  const rows = likelyRows();
   if (!rows.length || !confirm(`Approve ${rows.length} likely segments of `
       + `${new Set(rows.map(r => r.dataset.video)).size} videos?`)) return;
   for (const r of rows) {
@@ -17700,6 +17715,7 @@ async function decide(btn, decision, advance = false) {
   row.classList.remove('approve', 'reject');
   row.classList.add(decision);
   update();
+  likelyCount();
   if (advance) goToNextOpen(row);
   return true;
 }
@@ -18560,6 +18576,13 @@ def likely_videos(plan):
         if x and not x.startswith(('stationary', 'vehicle from', 'intro', 'outro', 'locality') + LIKELY_SOFT))}
 
 
+def likely_left(plan):
+    """How many videos still have an undecided segment marked likely: shown beside the page's button."""
+    likely = likely_videos(plan)
+    return sum(1 for p in plan if p['video'] in likely and any(
+        not g.get('decision') and not g.get('applied') for e in p.get('entries', []) for g in e['segments']))
+
+
 @lru_cache(maxsize=None)
 def new_locality_at(locality, state, country):
     """(lat, lon) of a locality not in the mapping yet, found as the add-video form (and so Apply) will find it; its
@@ -18972,7 +18995,7 @@ def review(plan_path, port=None):
                                       durations={v: video_duration(v) for v in open_videos},
                                       routes={p['video']: r for p in plan if p['video'] in open_videos
                                               and (r := page_route(p, plan_dir, mapping))},
-                                      likely=likely_videos(plan),
+                                      likely=likely_videos(plan), likely_left=likely_left(plan),
                                       signs={p['video']: s for p in plan if p['video'] in open_videos
                                              and (s := locality_signs(p))},
                                       max_merge_gap=MAX_MERGE_GAP_S, countries=COUNTRIES, vehicle_types=VEHICLE_TYPES,
