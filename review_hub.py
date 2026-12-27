@@ -52,6 +52,7 @@ a.b{display:flex;justify-content:space-between;padding:12px 16px;margin:8px 0;bo
  border-radius:8px;text-decoration:none;color:inherit}
 a.b:hover{background:#f3f6ff;border-color:#68f}
 a.b .rc{display:block;margin-top:3px;color:#8a4b00;font-size:13px}
+a.b .ez{display:block;margin-top:3px;color:#1b6e2b;font-size:13px}
 a.b .hold{display:block;margin-top:3px;font-size:13px;color:#5a5a5a}a.b .hold:empty{display:none}
 a.b.held{opacity:.6}a.b.held .hold{color:#b71c1c;font-weight:600}
 a.b .wt{display:block;margin-top:3px;color:#5a5a5a;font-size:13px}
@@ -210,7 +211,11 @@ addEventListener('focus', showHolds);
  <span class="hold" data-name="{{ b.name }}"></span>
  <span class="s">{% if b.row %}· row {{ b.row }} {% endif %}· {{ b.state }}</span>
  {%- if b.recheck %}<span class="rc">🔁 {{ b.recheck }}</span>{% endif %}
- {%- if b.wait %}<span class="wt">⏳ {{ b.wait }}</span>{% endif %}</span>
+ {%- if b.wait %}<span class="wt">⏳ {{ b.wait }}</span>{% endif %}
+ {%- if b.easy or b.rate %}<span class="ez" title="easy: one town, one segment over nearly the whole video, nothing
+doubtful in the note; 84% of such videos were approved as proposed">✅
+ {%- if b.rate %} easy channel: {{ b.rate }}% approved as proposed so far{% endif %}
+ {%- if b.easy %}{{ ' ·' if b.rate }} {{ b.easy }} easy to add{% endif %}</span>{% endif %}</span>
  <span>{{ b.waiting }} of {{ b.proposed }} to review</span></a>
 {% else %}<p>Nothing to review.</p>{% endfor %}
 {% if unapplied %}<h2>✅ Approved, not in the mapping yet
@@ -530,6 +535,8 @@ def index():
     rechecked, waits = recheck_open(), reanalysing_open()
     for b in batches:
         b['wait'] = waits.get(b['name'])
+        b['easy'], rate = easy_open(b['name'])
+        b['rate'] = rate if rate is not None and rate >= 100 * EASY_RATE else None
         if b['name'] in later:
             b['state'] = 'for later · ' + b['state']
         if b['name'] in rechecked:
@@ -577,6 +584,53 @@ def locating(name):
     """How many videos of a batch still running its review page holds back until the run has looked up their
     localities at its end (propose_segments.unlocated)."""
     return from_plan(name, 'locating', lambda plan: len(ps.unlocated(plan))) or 0
+
+
+# Channels easy to add (user, 2026-12-27: "show which channels are easy to add on review hub too"). Of 28,793 videos
+# decided, 58% were approved as proposed; of those with one town, one segment over EASY_SHARE of the video and nothing
+# doubtful in the note 84%, but 48% in channels where under EASY_POOR of the videos were; in channels where EASY_RATE+
+# were, 89% of all videos. A channel's own rate counts from EASY_MIN decided videos on.
+EASY_SHARE, EASY_RATE, EASY_POOR, EASY_MIN = 0.9, 0.8, 0.5, 10
+
+
+def as_proposed(p):
+    """Whether a decided video was approved as proposed: every segment, nothing edited since its first undo copy."""
+    def content(x):
+        return x.get('vehicle_type'), sorted(
+            (str(e.get('locality')), s['start'], s['end'], str(s.get('night')))
+            for e in x.get('entries', []) for s in e['segments'])
+
+    if not all(s.get('decision') == 'approve' or s.get('applied') for e in p['entries'] for s in e['segments']):
+        return False
+    first = (p.get('undo') or [p])[0]
+    try:
+        first = json.loads(first) if isinstance(first, str) else first
+    except ValueError:
+        first = p
+    return 'entries' not in first or content(first) == content(p)
+
+
+def easy_open(name):
+    """(how many videos still undecided are easy to add, the % of the channel's decided videos approved as proposed or
+    None before EASY_MIN of them) of a batch."""
+    def count(plan):
+        easy, done = 0, []
+        for p in plan:
+            segs = [s for e in p.get('entries', []) for s in e['segments']]
+            left = [s for s in segs if not s.get('decision') and not s.get('applied')]
+            if segs and not left:
+                done.append(as_proposed(p))
+            if len(left) != 1 or len(segs) != 1 or not p['entries'][0].get('locality') or ps.doubtful(p.get('note')):
+                continue
+            try:
+                with open(os.path.join(rc.ROOT, name, f"{p['video']}_meta.json")) as f:
+                    length = json.load(f).get('duration')
+            except (OSError, ValueError):
+                continue
+            easy += bool(length) and segs[0]['end'] - segs[0]['start'] >= EASY_SHARE * length
+        rate = sum(done) / len(done) if len(done) >= EASY_MIN else None
+        return 0 if rate is not None and rate < EASY_POOR else easy, None if rate is None else round(100 * rate)
+    return from_plan(name, 'easy', count) or (0, None)
 
 
 def reanalysing_open():
