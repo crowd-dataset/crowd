@@ -28,7 +28,7 @@ WRONG = {('Aleppo', 'SYR'): '23.62283', ('Beirut', 'LBN'): '20.99242', ('Bender'
          ('Algiers', 'DZA'): '239.9', ('Damascus', 'SYR'): '8.98', ('Juba', 'SSD'): '11.997',
          ('Larnaca', 'CYP'): '33.88693', ('Limassol', 'CYP'): '33.88693', ('Nicosia', 'CYP'): '28.407',
          ('Niš', 'SRB'): '75.187', ('Podgorica', 'MNE'): '7.404', ('Šiauliai', 'LTU'): '77.836'}
-# (locality, iso3): (value there, its metropolitan area's). About twice the urban area's (a region's?), Rome with Milan's
+# (locality, iso3): (value there, its metropolitan area's). About twice the urban area's (a region's?), Rome: Milan's
 # value, Huntington Beach (Los Angeles area) with about that of Huntington, West Virginia, and Novopolotsk with that of
 # Minsk, some 200 km away. New values: add_video.get_gmp (OECD); Huntington Beach as Anaheim, in the same area
 CORRECTED = {('Aarhus', 'DNK'): ('54.927', '26.779'), ('Coimbra', 'PRT'): ('9.837', '5.327'),
