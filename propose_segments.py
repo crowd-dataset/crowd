@@ -12487,6 +12487,25 @@ def split_pair(p, df, home):
     return True
 
 
+def described_country(title, text):
+    """The country the description puts the title's place in: the one country its text names, in the sentence of that
+    place ("Kot Addu is a city in the Muzaffargarh District of the Punjab, Pakistan"), when the title names none, else
+    None. Kot Addu, new to the mapping, was looked for only near the country its search was for, the Maldives (Addu
+    City), and got no locality (mi7dSuWUBMA; user, 2026-12-27: "city name in title"). Of 588 such reviewed videos 583
+    were approved in that country; of the 43 whose batch is mostly in another, 39, and 3 in the batch's."""
+    if not text or title_countries(title or '') or title_states(title or '') \
+            or len(said := title_countries(text)) != 1:
+        return None
+    # (the country by any of its names: "Turkey" is Türkiye)
+    names = [said[0], *(alias for alias, c in COUNTRY_ALIASES.items() if c == said[0])]
+    where = '|'.join(re.escape(x) for x in names)
+    for place in place_phrases(title):
+        place = PLACE_KIND_TAIL.sub('', place)
+        if len(place) > 2 and re.search(rf"(?i)(?<!\w){re.escape(place)}(?!\w)[^.!?\n]{{0,120}}\b(?:{where})\b", text):
+            return said[0]
+    return None
+
+
 def title_reach(df, in_reach, title):
     """in_reach and the countries a title names: "Cayey a Gurabo, Puerto Rico" from a New York channel; and the one
     a drive between two of its localities is in (pair_country)."""
@@ -15557,6 +15576,9 @@ def process_channel(url, country, out_dir, pause_s=15, limit=None, download=True
             mapping_mtime = os.path.getmtime(add_video.FILE_PATH)
             df = add_video.load_csv(add_video.FILE_PATH)
             in_mapping = mapping_videos(df)
+            # (its mask of the old rows fits the new ones no more: every later video of the batch was left without its
+            # town until the end, XIK2IAzSN_I "PATCHOGUE", 1,100 times on the workers; user, 2026-12-27)
+            early = None
         if vid in in_mapping:
             continue
         meta_path = os.path.join(out_dir, f'{vid}_meta.json')
@@ -15936,7 +15958,11 @@ def process_channel(url, country, out_dir, pause_s=15, limit=None, download=True
             # Jamaican channel is no Alexandria in Egypt; injamaica, user, 2026-12-10)
             if country in (named := title_countries(meta['title'])):
                 reach = reach & df['country'].isin(named)
-            locate_now(plan[vid], df[reach], early[0], sig_path if analysed else None, meta, boilerplate)
+            near = early[0]
+            if (said := described_country(meta['title'], own_text(meta.get('description'), boilerplate))) \
+                    and said != country:
+                reach, near = df['country'] == said, None
+            locate_now(plan[vid], df[reach], near, sig_path if analysed else None, meta, boilerplate)
         except Exception as e:  # a lookup gone wrong must not stop the batch; the full step tries again
             at = traceback.extract_tb(e.__traceback__)[-1]
             print(f'  locality not found yet ({type(e).__name__} {e} in {at.name}, {os.path.basename(at.filename)}:'
@@ -16174,7 +16200,10 @@ def process_channel(url, country, out_dir, pause_s=15, limit=None, download=True
             wider = None if title_countries(p['title']) else \
                 title_reach(df, near_home, p['title']) & ~near_home & (df['country'] != country)
             first = [(df[wider], None)] if wider is not None and wider.any() else []
-            for there, near in first + [(df[reach], home)]:
+            # only in the country the description puts the title's place in, when it is another than the channel's
+            told = described_country(p['title'], description)
+            for there, near in [(df[df['country'] == told], None)] if told and told != country else \
+                    first + [(df[reach], home)]:
                 for loc, phrase in title_places(p['title'], there, near):
                     in_title.setdefault(tuple(loc), phrase)
                 if in_title:
@@ -19101,11 +19130,19 @@ def review(plan_path, port=None):
         known_as = {json.dumps(list(loc)): ', '.join(x for x in there if x) for loc, there in as_mapped.items()
                     if list(loc) != there and json.dumps(list(loc)) not in new_localities}
         # a new locality group starts in the country of the video's other groups, else the one its title names
-        # ("…,Puerto Rico"), else the batch's usual one
+        # ("…,Puerto Rico"), else the one its description names (Kot Addu, typed in a batch of many channels, went to
+        # the Bahamas, that batch's usual country: mi7dSuWUBMA; user, 2026-12-27), else the batch's usual one
         usual = (Counter(e['locality'][2] for p in plan for e in p.get('entries', []) if e.get('locality'))
                  .most_common(1) or [(None,)])[0][0]
-        video_country = {p['video']: next(iter(title_countries(p.get('title'))), usual)
-                         for p in plan if p['video'] in open_videos}
+        many = len(batch_channels(plan)) > 1
+
+        def start_country(p):
+            if named := title_countries(p.get('title')):
+                return named[0]
+            text = (read_meta(os.path.join(plan_dir, f"{p['video']}_meta.json")) or {}).get('description') or ''
+            said = title_countries(text) if many else []
+            return described_country(p.get('title'), text) or (said[0] if len(said) == 1 else usual)
+        video_country = {p['video']: start_country(p) for p in plan if p['video'] in open_videos}
         local_ready = sorted(f[:-4] for f in os.listdir(local_dir) if f.endswith('.mp4')
                              and not f.endswith(('.dl.mp4', LOCAL_KEPT))) if os.path.isdir(local_dir) else []
         channels = batch_channels(plan)
