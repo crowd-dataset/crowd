@@ -2138,9 +2138,22 @@ def side_forward_track(path, sig, work_dir):
     return _clip_stretches(path, stretches, work_dir, SIDE_SCENES, SIDE_FRAMES, SIDE_FORWARD)
 
 
-# a stop at the kerb this long is cut, not a hint: reviewers cut 500 of the 724 of 60 s or more, about half of the
-# shorter ones (user, 2026-10-22: dqOYZTqmCG8, 9ol5sRj8R54 parked)
-KERB_CUT_S = 60
+# a stop at the kerb this long is cut, not a hint. 60 s until 2026-12-27 (reviewers cut 500 of the 724 of 60 s or
+# more, about half of the shorter ones; user, 2026-10-22: dqOYZTqmCG8, 9ol5sRj8R54 parked), but waits at a light of
+# 60-120 s were cut with them (user, 2026-12-27: s7cA3blMdHY 25:35-27:03, dMOdtfxsycg 8:52-9:59, "exactly the kind of
+# footage that i want in data"). Stills of 49 such cuts the reviewers had left: of 36 of 60-120 s, 15 were waits in
+# traffic, 10 parked and the rest not stopped at all (dark or empty roads); of 13 of 120 s or more none was a wait.
+# Shown as a hint, reviewers kept 173 of 223 stops of 60-120 s; cut for them, they put 37 of 1,394 back
+KERB_CUT_S = 120
+# the share of a stretch cut as "camera not facing forward" in which the picture stands still (camera_still) from
+# which it is a hint, not a cut: see propose
+SIDE_STILL = 0.5
+
+
+def camera_still(sig):
+    """Per analysis frame: the picture as a whole stays where it is (it matches the frame before and has not
+    shifted), whatever moves in it: a camera standing in traffic, or one in a tunnel or on an empty road."""
+    return (sig['ncc'] > 0.85) & (np.hypot(sig['shift_x'], sig['shift_y']) < 0.3)
 
 
 def propose(sig, p=PARAMS):
@@ -2460,6 +2473,17 @@ def propose(sig, p=PARAMS):
                 # videos that cut 1.8 min more the reviewer cut, nothing approved
                 if dark.mean() >= SIDEWAYS_DARK and not bool(sig.get('on_bus', False)):
                     notes.append(f'{label}? {a / FPS:.0f}-{b / FPS:.0f}s in the dark: check, cut it if so')
+                    continue
+                # a camera that stands still shows no flow out from the middle wherever it points, and the traffic
+                # crossing in front of it reads as a view to the side (xF0u6Wu-b48 25:23-27:17, a wait at an
+                # intersection in Phnom Penh; user, 2026-12-27): a hint, not a cut, where the picture stood still
+                # for SIDE_STILL of the stretch. Stills of 36 such cuts the reviewers had left: 34 faced forward
+                # (waits, queues, tunnels, empty roads), 2 were the driver; 161 of 1,460 cuts are over 0.7, 160 more
+                # over 0.5
+                if label.startswith('camera not facing') and 'shift_x' in sig \
+                        and camera_still(sig)[a:b].mean() >= SIDE_STILL:
+                    notes.append(f'{label}? {a / FPS:.0f}-{b / FPS:.0f}s, kept: the camera stands still for most '
+                                 'of it (a wait in traffic?): check')
                     continue
             if (label.startswith(('camera not facing', 'camera turned')) or label == SIDE_SHOT) and any(
                     min(b / FPS, y) - max(a / FPS, x) >= (b - a) / FPS / 2
