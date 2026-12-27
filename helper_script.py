@@ -17,6 +17,7 @@ import pandas as pd
 import world_bank_data as wb
 from custom_logger import CustomLogger
 import common
+from utils.core import video_timing
 import torch
 import subprocess
 import sys
@@ -547,6 +548,46 @@ class Youtube_Helper:
         except (OSError, ValueError, subprocess.SubprocessError):
             return None
 
+    @staticmethod
+    def _label_height(resolution) -> int:
+        """The number in a resolution label ("720p" -> 720), 0 when there is none."""
+        m = re.match(r"(\d+)p", str(resolution or ""))
+        return int(m.group(1)) if m else 0
+
+    @staticmethod
+    def _best_audio(streams):
+        """The MP4 sound stream with the highest bitrate, of the original language where a video is dubbed; None when
+        there is no sound."""
+        audio = [s for s in streams if getattr(s, "includes_audio_track", False)
+                 and not getattr(s, "includes_video_track", False)
+                 and "mp4" in (getattr(s, "mime_type", "") or "").lower()]
+        original = [s for s in audio if getattr(s, "is_default_audio_track", True)]
+        return max(original or audio, default=None,
+                   key=lambda s: int(re.sub(r"\D", "", str(getattr(s, "abr", None) or "")) or 0))
+
+    def _download_streams(self, stream, streams, temp_path):
+        """Download a pytubefix stream to temp_path, with its sound: YouTube gives 720p mostly as a picture without
+        sound and the sound apart, put together here without re-encoding (the frames stay as they are)."""
+        folder, name = os.path.split(temp_path)
+        audio = None if getattr(stream, "is_progressive", False) else self._best_audio(streams)
+        if audio is None:  # the sound is in the stream already, or the video has none
+            stream.download(folder, filename=name)
+            return
+        parts = [f"{temp_path}.video.mp4", f"{temp_path}.audio.mp4"]
+        try:
+            for part, s in zip(parts, (stream, audio)):
+                s.download(folder, filename=os.path.basename(part))
+            subprocess.run([video_timing._ffmpeg(), "-y", "-loglevel", "error", "-i", parts[0], "-i", parts[1],
+                            "-map", "0:v:0", "-map", "1:a:0", "-c", "copy", temp_path],
+                           check=True, capture_output=True, text=True)
+        except subprocess.CalledProcessError as e:
+            why = (e.stderr or "").strip()[-300:]
+            raise RuntimeError(f"picture and sound could not be put together: {why}") from e
+        finally:
+            for part in parts:
+                if os.path.exists(part):
+                    os.remove(part)
+
     def _finish_download(self, temp_path, final_path, vid, resolution):
         """Move the finished download into place: (final_path, vid, resolution, fps)."""
         os.replace(temp_path, final_path)
@@ -554,11 +595,13 @@ class Youtube_Helper:
         logger.info(f"{vid}: FPS={fps}.")
         return final_path, vid, resolution, fps
 
-    def download_video_with_resolution(self, vid, resolutions=["720p", "480p", "360p", "144p"], output_path="."):
+    def download_video_with_resolution(self, vid, output_path="."):
         """
-        Download a YouTube video, the first of resolutions it has (else the highest at most 720p, else the lowest
-        above), with pytubefix, then yt-dlp when that fails: with the "cookies_file" login, then the "cookies_browser"
-        one (else Brave), then none.
+        Download a YouTube video with its sound, in the highest resolution at most 720p (else the lowest above), with
+        pytubefix, then yt-dlp when that fails: with the "cookies_file" login, then the "cookies_browser" one (else
+        Brave), then none.
+        YouTube sometimes offers pytubefix only a low resolution of a video that has 720p: below 720p yt-dlp has a go
+        first, and pytubefix's stream is taken when yt-dlp fails.
         The file goes to output_path/.ftp_tmp first and is moved to output_path/VID.mp4 when complete.
 
         Returns:
@@ -570,6 +613,7 @@ class Youtube_Helper:
         os.makedirs(temp_dir, exist_ok=True)
         youtube_url = f"https://www.youtube.com/watch?v={vid}"
         monday = datetime.datetime.today().weekday() == 0
+        low = None  # (title, stream, all streams, resolution): what pytubefix has when that is below 720p
 
         try:
             if not self.use_pytubefix:
@@ -582,23 +626,18 @@ class Youtube_Helper:
             else:
                 yt = YouTube(youtube_url, self.client, on_progress_callback=on_progress)
 
-            stream, resolution = None, None
-            for res in resolutions:  # the preferred resolutions, exactly
-                found = yt.streams.filter(res=res)
-                if found:
-                    stream, resolution = (found.first() if hasattr(found, "first") else found[0]), res
-                    logger.debug(f"Found video {vid} in {res}.")
-                    break
-            if stream is None:
-                stream, resolution = self._closest_to_720(list(yt.streams))
-                if stream is None:  # raised, so that yt-dlp has a go
-                    raise RuntimeError("no MP4 stream available at any resolution")
-                logger.debug(f"{vid}: no preferred resolution; picked {resolution}.")
+            streams = list(yt.streams)
+            stream, resolution = self._closest_to_720(streams)
+            if stream is None:  # raised, so that yt-dlp has a go
+                raise RuntimeError("no MP4 stream available at any resolution")
+            if self._label_height(resolution) < 720:
+                low = (yt.title, stream, streams, resolution)
+                raise RuntimeError(f"offered only {resolution}; yt-dlp may find a higher resolution")
 
             logger.info(f"{vid}: download in {resolution} started with pytubefix.")
             if os.path.exists(temp_path):
                 os.remove(temp_path)
-            stream.download(temp_dir, filename=f"{vid}.mp4")
+            self._download_streams(stream, streams, temp_path)
             self.video_title = yt.title
             return self._finish_download(temp_path, final_path, vid, resolution)
 
@@ -614,7 +653,8 @@ class Youtube_Helper:
                 "noplaylist": True,
                 "outtmpl": os.path.join(temp_dir, f"{vid}.%(ext)s"),
                 # broad on purpose: the working CLI picked formats such as 299+251 from m3u8 information
-                "format": "bv*[height<=720]+ba/b[height<=720]/bv*+ba/b",
+                # (the last two: a video without sound)
+                "format": "bv*[height<=720]+ba/b[height<=720]/bv*+ba/b/bv*[height<=720]/bv*",
                 "merge_output_format": "mp4",
                 "final_ext": "mp4",
                 "verbose": False,  # True shows whether the cookies were loaded
@@ -648,11 +688,28 @@ class Youtube_Helper:
                     logger.warning(f"{vid}: failed with {name} ({e}); trying {logins[i + 1][0]}.")
             self.download_error = None
             self.video_title = info.get("title") if isinstance(info, dict) else None
+            resolution = self._video_info(temp_path)[0]
+            if 0 < self._label_height(resolution) < 720:
+                logger.warning(f"{vid}: no higher resolution than {resolution} was offered.")
             return self._finish_download(temp_path, final_path, vid, resolution)
 
         except Exception as ytdlp_error:
             logger.error(f"{vid}: yt-dlp download method failed: {ytdlp_error}")
             self.download_error = str(ytdlp_error)  # why, for the downloader (tools/download_videos.py)
+
+        if low is None:
+            return None
+        try:
+            title, stream, streams, resolution = low
+            logger.warning(f"{vid}: downloading in {resolution}, the highest pytubefix was offered.")
+            if os.path.exists(temp_path):
+                os.remove(temp_path)
+            self._download_streams(stream, streams, temp_path)
+            self.download_error = None
+            self.video_title = title
+            return self._finish_download(temp_path, final_path, vid, resolution)
+        except Exception as e:
+            logger.error(f"{vid}: pytubefix download method failed: {e}")
             return None
 
     def get_video_fps(self, video_file_path):
