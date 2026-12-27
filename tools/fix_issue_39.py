@@ -1,6 +1,6 @@
 """Fix issue 39 in the mapping files given (default: mapping.csv): `gmp` values that are not the product of the
-locality's metropolitan area, and videos listed under a place they do not show. Safe to run twice: a gmp is changed only
-while it still has the wrong value, a video moved only while it is under the wrong place.
+locality's metropolitan area, and videos listed under a place they do not show. Safe to run twice: a gmp is changed
+only while it still has the wrong value, a video moved only while it is under the wrong place.
 
 The review hub's push does not take these changes from GitHub (review_hub.pull_github_mapping: new and removed videos
 and segment times only), so run it on the hub's own mapping.csv too, or its next push undoes them:
