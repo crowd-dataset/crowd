@@ -1,0 +1,21 @@
+# Only the code and the mapping go into the image: never config and secret (mounted when it runs), nor footage
+.git
+.venv
+.wb_cache
+__pycache__
+**/__pycache__
+**/.DS_Store
+config
+secret
+_output
+runs
+runs_mt
+data
+video
+videos
+paper
+archive
+*.pt
+*.pickle
+mapping_metadata*.csv
+crowd_index*.jsonl
