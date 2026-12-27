@@ -18565,15 +18565,19 @@ LIKELY_SOFT = ('possible fades', 'stopped at the kerb?', 'possibly dusk', 'cut a
                'the video skips footage')
 
 
+def doubtful(note):
+    """Whether a video's note warns of something that told in past reviews (LIKELY_WARN, not LIKELY_SOFT)."""
+    return any(LIKELY_WARN.search(x) for x in (note or '').split('; ')
+               if x and not x.startswith(('stationary', 'vehicle from', 'intro', 'outro', 'locality') + LIKELY_SOFT))
+
+
 def likely_videos(plan):
     """The videos whose undecided segments the review page marks as likely approvals (see LIKELY_RATE)."""
     done = [g['decision'] == 'approve' for p in plan for e in p.get('entries', []) for g in e['segments']
             if g.get('decision')]
     if len(done) < LIKELY_MIN or sum(done) < LIKELY_RATE * len(done):
         return set()
-    return {p['video'] for p in plan if 'entries' in p and not any(
-        LIKELY_WARN.search(x) for x in (p.get('note') or '').split('; ')
-        if x and not x.startswith(('stationary', 'vehicle from', 'intro', 'outro', 'locality') + LIKELY_SOFT))}
+    return {p['video'] for p in plan if 'entries' in p and not doubtful(p.get('note'))}
 
 
 def likely_left(plan):
