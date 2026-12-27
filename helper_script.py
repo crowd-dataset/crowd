@@ -914,8 +914,6 @@ class Youtube_Helper:
             population_df.columns[3]: 'Population'  # type: ignore
         })
 
-        # Divide population by 1000
-        population_df['Population'] = population_df['Population'] / 1000
         return population_df
 
     @staticmethod
@@ -924,20 +922,29 @@ class Youtube_Helper:
         df.to_csv(path + ".tmp", index=False)
         os.replace(path + ".tmp", path)
 
+    @staticmethod
+    def _new_population(df, population):
+        """population_country of the mapping DataFrame df from population (iso3 -> people), as whole numbers."""
+        new = pd.to_numeric(df["iso3"].map(population), errors="coerce")
+        if "population_country" in df.columns:
+            new = new.fillna(pd.to_numeric(df["population_country"], errors="coerce"))
+        return new.round().astype("Int64")  # Int64: a missing one stays empty and makes no other value a decimal
+
     def update_population_in_csv(self, data):
         """
-        Set the population_country column (thousands, World Bank's latest) of the mapping DataFrame data, and of
-        the mapping file: read again and rewritten under the mapping lock, so edits made meanwhile stay.
+        Set the population_country column (whole people, World Bank's latest) of the mapping DataFrame data, and of
+        the mapping file: read again and rewritten under the mapping lock, so edits made meanwhile stay. A country
+        the World Bank has no value for keeps the one it has.
         """
         if "iso3" not in data.columns:
             raise KeyError("The CSV file does not have a 'iso3' column.")
         latest_population = self.get_latest_population()
         population_dict = dict(zip(latest_population['iso3'], latest_population['Population']))
-        data["population_country"] = data["iso3"].map(population_dict)
+        data["population_country"] = self._new_population(data, population_dict)
         mapping_path = common.get_configs("mapping")
         with _mapping_lock(mapping_path):
             fresh = pd.read_csv(mapping_path)
-            fresh["population_country"] = fresh["iso3"].map(population_dict)
+            fresh["population_country"] = self._new_population(fresh, population_dict)
             self._write_mapping(fresh, mapping_path)
         logger.info("Mapping file updated successfully with country population.")
 

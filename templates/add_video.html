@@ -739,11 +739,11 @@ background:#fff3cd;color:#222"></div>
                 </div>
                 <div class="form-group">
                     <label for="population_locality">Population locality:</label>
-                    <input type="number" id="population_locality" name="population_locality" value="{{ existing_data['population_locality'] }}" step="any">
+                    <input type="number" id="population_locality" name="population_locality" value="{{ existing_data['population_locality'] }}" min="0" step="1">
                 </div>
                 <div class="form-group">
                     <label for="population_country">Population country:</label>
-                    <input type="number" id="population_country" name="population_country" value="{{ existing_data['population_country'] }}" step="any">
+                    <input type="number" id="population_country" name="population_country" value="{{ existing_data['population_country'] }}" min="0" step="1">
                 </div>
 
                 <div class="form-group">
