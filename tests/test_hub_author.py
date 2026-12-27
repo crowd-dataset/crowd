@@ -1,5 +1,5 @@
-"""A push from the review hub names the reviewer who pushed as co-author, and Pavlo's account stays the author (the
-credits read it)."""
+"""A push from the review hub by another reviewer than Pavlo is that reviewer's commit alone, and the credits of its
+videos do not follow its author."""
 
 import os
 import subprocess
@@ -37,20 +37,32 @@ def checkout(tmp_path, monkeypatch):
 
 
 def pushed(git, commit):
+    """(author, committer, owner by the credits, message) of the commit, once it is on origin's main."""
     git('fetch', '-q', 'origin')
     assert git('rev-parse', 'origin/main') == commit
-    return git('log', '-1', '--format=%an', commit), git('log', '-1', '--format=%(trailers:key=Co-authored-by)', commit)
+    return (git('log', '-1', '--format=%an <%ae>', commit), git('log', '-1', '--format=%cn <%ce>', commit),
+            contributors.account_owner(git('log', '-1', f'--format={contributors.AUTHOR}', commit)),
+            git('log', '-1', '--format=%B', commit))
 
 
-@pytest.mark.parametrize('cookie, named', [('Shadab', True), ('Olena', False), ('Nobody', False), (None, False)])
-def test_push_from_the_hub(checkout, cookie, named):
+PAVLO = 'Pavlo <p@example.org>'
+SHADAB = '{} <{}>'.format(*contributors.HUB_AUTHORS['Shadab'])
+
+
+@pytest.mark.parametrize('cookie, person', [('Shadab', SHADAB), ('Olena', PAVLO), ('Nobody', PAVLO), (None, PAVLO)])
+def test_push_from_the_hub(checkout, cookie, person):
     headers = {'Cookie': f'reviewer={cookie}'} if cookie else {}
     with review_hub.app.test_request_context('/push_mapping', method='POST', headers=headers):
         commit = review_hub.commit_to_github(['notes.txt'], 'Update\n\n- a channel: 1 added')
-    author, trailer = pushed(checkout, commit)
-    assert author == 'Pavlo'
-    assert trailer == (f"Co-authored-by: {contributors.CO_AUTHORS['Shadab']}" if named else '')
+    author, committer, owner, message = pushed(checkout, commit)
+    assert (author, committer, owner) == (person, person, 'Pavlo')
+    assert 'Pavlo' not in message and (contributors.HUB_TRAILER in message) == (person == SHADAB)
 
 
 def test_push_by_a_job(checkout):
-    assert pushed(checkout, review_hub.commit_to_github(['notes.txt'], 'Update')) == ('Pavlo', '')
+    assert pushed(checkout, review_hub.commit_to_github(['notes.txt'], 'Update')) == (PAVLO, PAVLO, 'Pavlo', 'Update')
+
+
+def test_own_commit_still_credits_its_author(checkout):
+    checkout('commit', '-q', '-am', 'by hand', '--author', SHADAB)
+    assert contributors.account_owner(checkout('log', '-1', f'--format={contributors.AUTHOR}')) == 'Shadab'

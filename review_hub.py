@@ -801,13 +801,10 @@ def git(*args, check_tree=False, **kw):
     return r.stdout.strip() if r.returncode == 0 else ''
 
 
-def co_author():
-    """The last lines of the message of a commit pushed from the hub by another reviewer than Pavlo ("Reviewing as"):
-    GitHub then shows them beside Pavlo, whose account commits here. '' for Pavlo, a reviewer without an account in
-    contributors.CO_AUTHORS and pushes by a job."""
-    who = request.cookies.get('reviewer') if has_request_context() else None
-    account = contributors.CO_AUTHORS.get(who)
-    return f'\n\nCo-authored-by: {account}' if account else ''
+def pushed_by():
+    """(name, email) of the reviewer other than Pavlo who pushes from the hub ("Reviewing as"), whose commit it then is
+    (user, 2026-12-27); None for Pavlo, a reviewer without an account in contributors.HUB_AUTHORS and a job."""
+    return contributors.HUB_AUTHORS.get(request.cookies.get('reviewer')) if has_request_context() else None
 
 
 def commit_to_github(files, message):
@@ -839,7 +836,12 @@ def commit_to_github(files, message):
         git('update-index', '--add', '--cacheinfo', f'{mode},{b},{f}', env=env)
     tree = git('write-tree', env=env)
     os.remove(index)
-    commit = git('commit-tree', tree, '-p', 'origin/main', '-m', message + co_author())
+    env = dict(os.environ)
+    if who := pushed_by():
+        env.update(GIT_AUTHOR_NAME=who[0], GIT_AUTHOR_EMAIL=who[1], GIT_COMMITTER_NAME=who[0],
+                   GIT_COMMITTER_EMAIL=who[1])
+        message += f'\n\n{contributors.HUB_TRAILER}'
+    commit = git('commit-tree', tree, '-p', 'origin/main', '-m', message, env=env)
     git('push', '-q', 'origin', f'{commit}:refs/heads/main')
     if MAPPING in blobs:
         record_pushed(blobs[MAPPING])

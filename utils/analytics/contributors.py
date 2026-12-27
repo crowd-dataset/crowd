@@ -38,9 +38,12 @@ FILE = common.data_path("video_contributors.csv")
 MAIN = "Pavlo"  # contributor of mapping.csv
 REVIEWERS = ("Shadab", "Olena")  # who else reviews on the hub (its "Reviewing as" switch)
 REVIEWERS_FILE = os.path.join(common.data_dir, "video_reviewers.csv")
-# the GitHub accounts of REVIEWERS (GitHub's own no-reply address), named as co-author of what they push from the hub.
-# Not as its author: the credits read that (account_owner), and a push also takes what others applied since the last
-CO_AUTHORS = {"Shadab": "Md Shadab Alam <88769183+Shaadalam9@users.noreply.github.com>"}
+# the GitHub accounts of REVIEWERS (GitHub's own no-reply address), author and committer of what they push from the hub
+HUB_AUTHORS = {"Shadab": ("Md Shadab Alam", "88769183+Shaadalam9@users.noreply.github.com")}
+# last line of such a commit's message: it also takes what others applied since the last push, so its author says
+# nothing about who added its videos; those are MAIN's, but for the ones REVIEWERS_FILE notes
+HUB_TRAILER = "Pushed-from: review hub"
+AUTHOR = "%an <%ae>%(trailers:key=Pushed-from,separator=%x20)"  # git log format of what account_owner reads
 # a bracketed, comma-separated list of 11-character YouTube video IDs, e.g. [abcdEFGH123,ZYXW-_98765]
 VIDEO_LIST = re.compile(r"\[((?:[A-Za-z0-9_-]{11},?)+)\]")
 VIDEO_URL = re.compile(r"(?:watch\?v=|youtu\.be/)([A-Za-z0-9_-]{11})")  # the first versions stored YouTube links
@@ -53,8 +56,10 @@ LOOKBACK_DAYS = 60
 
 
 def account_owner(author: str) -> str:
-    """Contributor of videos added to mapping.csv in a commit by `author` ("name <email>"): Pavlo unless the author
-    is in ACCOUNTS."""
+    """Contributor of videos added to mapping.csv in a commit by `author` ("name <email>", with HUB_TRAILER after it
+    when pushed from the hub): Pavlo unless the author is in ACCOUNTS and committed it from their own checkout."""
+    if author.endswith(HUB_TRAILER):
+        return MAIN
     return next((who for key, who in ACCOUNTS.items() if key in author.lower()), MAIN)
 
 
@@ -131,7 +136,7 @@ def backfill_from_git(since: str | None = None, only: set | None = None) -> dict
     several MB."""
     proc = subprocess.Popen(
         ["git", "log", "--reverse", "--date-order", "-p", "--unified=0", "--no-color",
-         "--format=@@COMMIT %ct %an <%ae>", *([f"--since={since}"] if since else []),
+         f"--format=@@COMMIT %ct {AUTHOR}", *([f"--since={since}"] if since else []),
          "--", "mapping.csv", "mapping-*.csv"],
         cwd=common.root_dir, stdout=subprocess.PIPE, text=True, errors="replace")
     credits: dict = {}
@@ -175,7 +180,7 @@ def _author_of_mapping() -> str:
     author of the last commit that changed it (also in a shallow clone, as in the GitHub Action)."""
     if _git("status", "--porcelain", "--", "mapping.csv"):
         return f"{_git('config', 'user.name')} <{_git('config', 'user.email')}>"
-    return _git("log", "-1", "--format=%an <%ae>", "--", "mapping.csv")
+    return _git("log", "-1", f"--format={AUTHOR}", "--", "mapping.csv")
 
 
 def _added_time(path: str) -> str:
@@ -226,6 +231,7 @@ if __name__ == "__main__":
     assert account_owner("MD SHADAB ALAM <88769183+Shaadalam9@users.noreply.github.com>") == "Shadab"
     assert account_owner("Pavlo Bazilinskyy <pavlo.bazilinskyy@gmail.com>") == "Pavlo"
     assert account_owner("FayeFang-creator <ying.fayeda@gmail.com>") == "Faye"
+    assert account_owner(f"Md Shadab Alam <a@b.c>{HUB_TRAILER}") == "Pavlo"
     assert contributor("mapping-faye.csv") == "Faye" and video_ids("x,https://www.youtube.com/watch?v=G1I_PlmL_YA,0") \
         == {"G1I_PlmL_YA"}
     assert video_ids("1,A,[abcdEFGH123,ZYXW-_98765],[Gmfidadvlbo],[UC20vyRWEaC2GIS8DkmeRQaA]") == {
