@@ -8913,6 +8913,10 @@ US_TERRITORIES = {'PR', 'GU', 'VI', 'AS', 'MP'}
 # ... and Hong Kong and Macau under China ("CN-HK" one level up from the states): the mapping has them as countries
 # (Hong Kong and Kwai Chung came as Chinese towns of no state; 2026-11-14)
 CN_SARS = {'CN-HK': 'HK', 'CN-MO': 'MO'}
+# ... and France's overseas parts under France, by either of their codes: "De Cayenne à Sinnamary" had no Sinnamary in
+# French Guiana (jSNelC_pCTU; user, 2026-12-27: "drive between 2 cities per title"), Kourou came as a town of France
+FR_OVERSEAS = {'FR-971': 'GP', 'FR-972': 'MQ', 'FR-973': 'GF', 'FR-974': 'RE', 'FR-976': 'YT',
+               **{f'FR-{c}': c for c in ('GP', 'MQ', 'GF', 'RE', 'YT', 'NC', 'PF', 'MF', 'BL', 'PM', 'WF')}}
 
 
 def _country_code(address):
@@ -8921,6 +8925,8 @@ def _country_code(address):
     code, region = (address.get('country_code') or '').upper(), _region_code(address)
     if code == 'CN' and (sar := CN_SARS.get(address.get('ISO3166-2-lvl3') or '')):
         return sar
+    if code == 'FR' and (over := FR_OVERSEAS.get(region) or FR_OVERSEAS.get(address.get('ISO3166-2-lvl3') or '')):
+        return over
     return region[3:] if code == 'US' and region[3:] in US_TERRITORIES else code
 
 
@@ -9293,7 +9299,8 @@ def _osm_place(phrase, country_codes, near=None, reach_km=None, home=None):
         box = {'viewbox': [(max(near[0] - deg, -90), max(near[1] - deg, -180)),
                            (min(near[0] + deg, 90), min(near[1] + deg, 180))], 'bounded': True}
     codes = set(country_codes) | ({'US'} if US_TERRITORIES & set(country_codes) else set()) \
-        | ({'CN'} if set(CN_SARS.values()) & set(country_codes) else set())
+        | ({'CN'} if set(CN_SARS.values()) & set(country_codes) else set()) \
+        | ({'FR'} if set(FR_OVERSEAS.values()) & set(country_codes) else set())
     found = _nominatim('geocode', phrase, exactly_one=False, limit=10, country_codes=sorted(codes),
                        addressdetails=True, language='en', timeout=15, **box) or []
     wanted = _name_key(phrase)
@@ -9714,6 +9721,9 @@ def place_localities(phrases, df, home=None, seat=False, lead=False):
         # York" (the parkway, OJm2GB-6-1E) in the US, and nothing when asked in every country of the mapping
         codes = tuple(sorted({code for code in codes for sub in _subdivisions(code) or []
                               if sub.name in named})) or codes
+    # (by its code too: "Driving Through Pemba 🇲🇿 | Cabo Delgado Mozambique" is Pemba in OpenStreetMap's "Cabo Delgado
+    # Province", which left it with no town; l1XudTmneuo, 2026-12-27)
+    named_codes = {sub.code for code in codes for sub in _subdivisions(code) or [] if sub.name in named}
 
     def usable(hit):
         # the reach of home is for places abroad: Elkhart, Indiana is far from New York but in the same country
@@ -9723,7 +9733,7 @@ def place_localities(phrases, df, home=None, seat=False, lead=False):
                 and not (home and countries[hit[2]] != home[2] and _km(home[3], home[4], hit[4], hit[5]) > ABROAD_KM)
                 # (a hit whose address has no region cannot be in another: Ireland's towns have none, and "BRAY,
                 # Co. WICKLOW" was no Bray, but Wicklow from the description: gPvhOAYdRl8; user, 2026-10-26)
-                and (len(named) != 1 or hit[1] in named or hit[1] is None)
+                and (len(named) != 1 or hit[1] in named or hit[1] is None or hit[3] in named_codes)
                 # ... nor the country itself, whatever its type says (C74SOaNgu0k: "Zealand, New Zealand" gave the
                 # locality New Zealand; user, 2026-10-17), unless a city-state of the mapping (Singapore, Monaco)
                 and not (_name_key(hit[0] or '') == _name_key(countries[hit[2]])
@@ -11574,6 +11584,20 @@ TOWN_IN_REGION = re.compile(
     rf"(?:,?\s+(?i:{_COUNTRY_NAMES}))?\s+[Tt]o\s+(?P<b>{_NAME_PLAIN})(?=\s*(?:\s[-–—|]\s|\||\(|[.,!]|$))")
 
 
+def _desc_end(line, name):
+    """Whether a description line's drive has a place's name at this end: one not opening with an ordinary word, or
+    after "from" a town of the mapping ("From Peel to Kirk Michael"), or after "driving from" one with any other word
+    in it ("Driving from Port St Mary to Douglas.": Ztz0HfUisac; user, 2026-12-27: "drive between 2 cities per
+    description", proposed as Douglas all through); a part of a town ("South Venice") is not another."""
+    words = name.rstrip('.').split()
+    if not ordinary(words[0]):
+        return True
+    lead = re.match(r'\W*((?:drive|driving|road ?trip)\s+)?from\s', line, re.IGNORECASE)
+    return bool(lead) and (' '.join(words).lower() in _all_mapping_names()
+                           or bool(lead[1]) and words[0].lower() not in PART_OF_TOWN
+                           and any(not ordinary(w) for w in words))
+
+
 def drive_title(title, description, channel=None):
     """What names a drive "from A to B": the title, else the first of the description's first DRIVE_LINES lines that
     does ("Location: Minokamo to Yaotsu,Gifu,Japan" under "Drive in Japan | Rain Sounds Therapy", qBRUPhoFeTQ;
@@ -11703,7 +11727,7 @@ def drive_title(title, description, channel=None):
             return 'from {} to {}'.format(*(f'{p}, {r}'.rstrip('.') if r else p.rstrip('.')
                                             for p, r in ((m[1], m[2]), (m[3], m[4]))))
         if (len(line) <= 150 and (m := DESC_DRIVE.match(line.strip()) or DESC_DRIVE_ON.match(line.strip()))
-                and not ordinary(m.group(1).split()[0]) and not ordinary(m.group(3).split()[0])):  # "Welcome to"
+                and all(_desc_end(line, m.group(i)) for i in (1, 3))):  # "Welcome to"
             return f'from {m.group(1)}{m.group(2) or ""} to {m.group(3)}{m.group(4) or ""}{m.group(5) or ""}'
     return title
 
