@@ -59,8 +59,6 @@ crowd_index.jsonl.tmp
 # Docker files
 docker-compose.debug.yml
 docker-compose.yml
-Dockerfile
-.dockerignore
 
 # venv
 /yt

@@ -795,6 +795,31 @@ The tests run with `python -m pytest tests` (after `uv pip install pytest`); `te
 
 </details>
 
+### Running in Docker
+The `Dockerfile` makes an image with Python, the dependencies and ffmpeg, so that nothing else has to be installed. Build it in the top folder of the repository, for a machine without an NVIDIA GPU:
+
+```bash
+docker build -t crowd .
+```
+
+or with one (CUDA 12.9; it also needs the [NVIDIA Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html)):
+
+```bash
+docker build -t crowd --build-arg TORCH_BACKEND=cu129 .
+```
+
+`config` and `secret` are not in the image: make them as in [Step 10](#getting-started), with the folders as they are called inside the container, for example `"data": ["/data"]`, `"videos": ["/videos"]` and `"git_pull": false`. Then run the pipeline, with your own folders before the colons (`--gpus all` only with an NVIDIA GPU):
+
+```bash
+docker run --rm --gpus all --ipc=host -v "$PWD/config:/app/config:ro" -v "$PWD/secret:/app/secret:ro" -v "$PWD/mapping.csv:/app/mapping.csv:ro" -v /path/to/data:/data -v /path/to/videos:/videos crowd
+```
+
+or the analysis, which writes to `_output` and `figures`:
+
+```bash
+docker run --rm -v "$PWD/config:/app/config:ro" -v "$PWD/secret:/app/secret:ro" -v "$PWD/mapping.csv:/app/mapping.csv:ro" -v "$PWD/_output:/app/_output" -v "$PWD/figures:/app/figures" -v /path/to/data:/data crowd python analysis.py
+```
+
 ### Configuration of project
 Configuration of the project needs to be defined in `config`; copy `default.config` to start. The scripts stop when `config` is missing or has fewer entries than `default.config`. Entries marked optional may be left out. The config file has the following parameters:
 
