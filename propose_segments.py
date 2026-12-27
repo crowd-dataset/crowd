@@ -5260,6 +5260,20 @@ def screen_locality(texts, df, frames_dir=None):
     return None
 
 
+def map_label(screen, texts, meta):
+    """Whether screen_locality's town is one of the many on a map of the route (MAP_LABELS or more texts at its second)
+    and none of the towns the video's chapters name (three or more, most of the chapters): the map of the country
+    before each of roadsvan's drives put Tyczyn - Błażowa in Góra, Rogi - Wola Komborska in Krosno and Košarovce -
+    Havaj in Bratislava (user, 2026-12-27). A map alone is no reason: of 25 reviewed videos with such a label 16 were
+    approved in its town, nor are a few chapters among streets (4 of the 16: Decatur, Rio Nuevo, Highgate,
+    Cotabato)."""
+    if len(texts.get(screen[1]) or []) < MAP_LABELS:
+        return False
+    chapters = town_chapters(meta)
+    named = [_name_key(place) for _, name in chapters if (place := chapter_place(name))]
+    return len(named) >= max(3, 0.6 * len(chapters)) and _name_key(screen[0][0]) not in named
+
+
 # a caption saying where the drive starts: "Clips first. Uncut Drive around 4min." at 0:21 of OregonTropics'
 # 0hLvg8RhrH0, the drive at 4:00 (user, 2026-10-24); in no other of 6,708 videos' opening texts
 # (OCR reads it as "Clips first: ipgut Drive is 4min." too: after "Clips first" any short words go before the time)
@@ -8023,12 +8037,26 @@ ROAD = re.compile(r'\b(?:blvd|boulevard|st|street|ave|avenue|rd|road|dr|drive|fw
                   r'oji|ōji|dori|dōri|kaido|kaidō)\b', re.I)
 
 
+# a chapter's name with an emoji's remains before it, where the drive is on the way, and words about the place after
+# it: "\ufe0f Start: Błażowa* — Heading Deep into the Foothills", "Piątkowa* — 18th-Century Wooden Architectural Gem",
+# "Finish: Humenné", "\ufe0f Старт: Великий Березний" (roadsvan's FPg7oDRG4gY; user, 2026-12-27)
+CHAPTER_MARK = re.compile(r'^[\s\ufe0f\u200d]+')
+CHAPTER_STAGE = re.compile(r'^(?:start|finish|end|старт|фініш|финиш)\s*:\s*(?=\S)', re.I)
+CHAPTER_ABOUT = re.compile(r'^([^*—–]{2,40}?)\s*\*+(?:\s+[—–-]\s+|\s+(?=[A-ZÀ-Þ]))\S.*$', re.S)
+
+
+def chapter_name(name):
+    """A chapter's name without CHAPTER_MARK, CHAPTER_STAGE and CHAPTER_ABOUT."""
+    name = CHAPTER_STAGE.sub('', CHAPTER_MARK.sub('', str(name))) or str(name)
+    return m[1].strip() if (m := CHAPTER_ABOUT.match(name)) else name
+
+
 def town_chapters(meta):
     """video_chapters, each by its town where a list of streets gives it in a column of its own: "00:53 - Fabregat St.
     | Ramat-Gan", "05:23 - Yitshak Rabin Rd. | Giv’atayim", "08:17 - Hashalom Rd. | Tel-Aviv" were three roads and no
     town, so the drive came with no locality (76bSd-MwixE; user, 2026-12-26: "drive between 2 towns"). A column of
     towns has most of the chapters and repeats its few names; one of streets does neither."""
-    chapters = video_chapters(meta)
+    chapters = [(t, chapter_name(name)) for t, name in video_chapters(meta)]
     column = [[x.strip() for x in name.split('|')] for _, name in chapters]
     towns = [x[1] for x in column if len(x) == 2 and all(x)]
     if len(towns) < 3 or len(towns) < 0.8 * len(chapters) or len(set(towns)) > len(towns) / 2 \
@@ -8081,6 +8109,9 @@ TITLE_LEG = re.compile(r"(?<![\w'’.-])([A-ZÀ-ÞĀ-Ž][\w'’.-]+(?: [A-ZÀ-Þ
 FERRY_WORD = re.compile(r'(?i)\b(?:ferry|ferries|fähre|ferje|færge|färja|traghetto|ferryboat)\b')
 
 
+RIVER_TOWN = re.compile(r'\w (?:nad|pod|pri|przy) \w')  # a Slavic town by its river or hill
+
+
 def chapter_localities(chapters, df, near_home=None, near=None, km=150, first=None, open_road=False, leg=None):
     """[(start, end, locality)] stretches of a video by the localities its chapters name, or [] when none does.
     A chapter naming none (a road, a sight) is still in the locality before it; leading ones in the first named.
@@ -8089,7 +8120,7 @@ def chapter_localities(chapters, df, near_home=None, near=None, km=150, first=No
     not Kanazawa, Ishikawa). first: the locality of the chapters before the first named one (the title's).
     open_road: a drive between towns, whose OPEN_ROAD_CHAPTER stretches have no locality. leg: (A, B) of a title
     ending in "A - B" (TITLE_LEG)."""
-    locs = []
+    locs, fresh = [], []
     if isinstance(near_home, ChapterTowns):
         near_home.chapters = [name for _, name in chapters]
     for start, name in chapters:
@@ -8134,11 +8165,20 @@ def chapter_localities(chapters, df, near_home=None, near=None, km=150, first=No
         two = re.fullmatch(r"(.+?)\s*/\s*([A-ZÀ-Þ][\w'.-]*(?: [A-ZÀ-Þ][\w'.-]*){0,2})", place)
         # (as a name is written: "MANDRIA VILLAGE" is Mandria)
         for one in (two.groups() if two else (place,)):
-            if not loc and near_home and (re.fullmatch(r"(?:[A-ZÀ-Þ][\w'’.-]*\s?){1,4}", one)
+            # (Łężany and Šamorín too, and "Belá nad Cirochou": roadsvan, 2026-12-27)
+            if not loc and near_home and (re.fullmatch(rf"(?:[{CAPITALS}][\w'’.-]*\s?){{1,4}}", one)
+                                          or RIVER_TOWN.search(one) and one == chapter_place(one)
                                           or one == chapter_place(one) and not DASH_PLACE.fullmatch(one)):
                 plain = plain_place(one) if one.isupper() else one.strip()
                 loc = near_home(plain) or (plain != one.strip() and near_home(one.strip())) or None
+                if loc and not re.fullmatch(r"(?:[A-ZÀ-Þ][\w'’.-]*\s?){1,4}", one) \
+                        and (DASH_PLACE.fullmatch(one) or RIVER_TOWN.search(one)):
+                    fresh.append(len(locs))
         locs.append(loc)
+    # (such a name on a route only, two other chapters naming towns: "Nowy Świat" among the streets of a Warsaw drive
+    # is no village of that name, wlqbiQ2uhqs)
+    if fresh and len({tuple(x) for i, x in enumerate(locs) if x and x != 'open road' and i not in fresh}) < 2:
+        locs = [None if i in fresh else x for i, x in enumerate(locs)]
     named = [loc for loc in locs if loc and loc != 'open road']
     if not named:
         return []
@@ -12921,8 +12961,8 @@ LEG_SUFFIX = re.compile(r"(?i)\s+(?:park\s*(?:&|and)\s*ride|car\s*park|parking|s
 
 
 # a place's name between a chapter's dashes: capitalised words and the small ones that join them ("Oetwil an der
-# Limmat", "Erlinsbach AG / SO"), at most five
-_DASH_WORD = rf"(?:[{CAPITALS}0-9][\w'’.-]*|an|am|im|der|die|das|bei|ob|sur|sous|en|les|di|/|&)"
+# Limmat", "Erlinsbach AG / SO", "Belá nad Cirochou"), at most five
+_DASH_WORD = rf"(?:[{CAPITALS}0-9][\w'’.-]*|an|am|im|der|die|das|bei|ob|sur|sous|en|les|di|nad|pod|pri|przy|/|&)"
 DASH_PLACE = re.compile(rf"[{CAPITALS}][\w'’.-]*(?: {_DASH_WORD}){{0,4}}")
 
 
@@ -13011,6 +13051,20 @@ def chapter_place(name):
             and not all(ordinary(w) for w in re.split(r"[\s'’-]+", name.lower()) if w):
         return name
     return None
+
+
+def chapter_base(chapters, country, code):
+    """[town, None, country] of the first chapter naming a town of the country (its ISO code) that the next one's is
+    near (60 km), else of the first naming one, else None: "Rogi" is one of Poland's many, not that of a drive by
+    Miejsce Piastowe and Łężany (roadsvan's 0OL6BEmMfDY; 2026-12-27)."""
+    places, first = [x for _, name in chapters if (x := chapter_place(name))][:6], None
+    for place, after in zip(places, places[1:] + [None]):
+        if not (h := _osm_place(place, (code,))) or not h[0] or h[4] is None:
+            continue
+        first = first or [h[0], None, country]
+        if not after or _town_near(after, (h[0], None, country, h[4], h[5]), 60):
+            return [h[0], None, country]
+    return first
 
 
 def _leg_point(name, codes, near=None, reach_km=LEG_KM):
@@ -14973,7 +15027,8 @@ def locate_now(p, df, home, sig_path=None, meta=None, boilerplate=frozenset()):
         named_states, named_countries = title_states(meta.get('title') or ''), title_countries(meta.get('title') or '')
         where = df if not (named_states or named_countries) else df[
             df['state'].isin(named_states) | df['country'].isin(named_countries)]
-        if (screen := screen_locality(texts, where, sig_path[:-len('_signals.npz')] + '_open.tmp')):
+        if (screen := screen_locality(texts, where, sig_path[:-len('_signals.npz')] + '_open.tmp')) \
+                and not map_label(screen, texts, meta):
             es[0]['locality'], es[0]['guessed'] = screen[0], True
             p['note'] = (f"{p['note']}; locality {screen[0][0]} from a label on the screen at "
                          f"{int(screen[1]) // 60}:{int(screen[1]) % 60:02d}").lstrip('; ')
@@ -15995,9 +16050,7 @@ def process_channel(url, country, out_dir, pause_s=15, limit=None, download=True
             # ... none: the first town of the chapters in the one country the title names ("Germany & Benelux 2023
             # Part 19 Dreis Tiefenbach - Bad Berleburg", its chapters 11 towns, had no locality: _rIglwjYAg8)
             if not base and len(named := title_countries(p['title'])) == 1 and (code := _iso2(named[0])):
-                base = next(([h[0], None, named[0]] for _, n in town_chapters(metas[p['video']])
-                             if (pl := chapter_place(n)) and (h := _osm_place(pl, (code,))) and h[0]
-                             and h[4] is not None), None)
+                base = chapter_base(town_chapters(metas[p['video']]), named[0], code)
             # (a town not in the mapping yet where OpenStreetMap has it: Bs8KDqeeSEE's "DRIVE TO SION", its chapters
             # Visp, Raron, Leuk, Sion, Vétroz, Ardon; user, 2026-11-14)
             if base and base[2] in TOWN_SIGN_COUNTRIES and (a0 := _locality_anchor(base, df) or (
