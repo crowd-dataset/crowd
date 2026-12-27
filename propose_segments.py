@@ -17016,8 +17016,9 @@ background:#fff;color:#222;font-size:13px;cursor:pointer}
       {{ 'are' if again | length > 1 else 'is' }} being analysed again: after the ones to review now, marked
       ⏳</div>{% endif %}
     <div id="status"></div>
-    {% if likely %}<div class="keys">Likely approvals (✓ likely: no warning in the note, and this batch is 90%+
-      approved so far; 97% of such segments were approved): <button class="small" onclick="approveLikely()">Approve
+    {% if likely %}<div class="keys">Likely approvals (✓ likely: nothing doubtful in the note but fades, a stop
+      at the kerb, dusk, a cut or a bobbing camera, and this batch is 90%+ approved so far; 98% of such videos
+      were approved, 8% of them after an edit): <button class="small" onclick="approveLikely()">Approve
       all likely ones…</button></div>{% endif %}
     {% if waiting > open_videos | length %}<div class="keys">Showing {{ open_videos | length }} of {{ waiting }}
       videos left to decide; the next appear as you finish these.</div>{% endif %}
@@ -18538,9 +18539,14 @@ async function refreshRoute(video) {
 # Likely approvals (user, 2026-11-12: "pre-filling likely decisions … you only confirm"): in a batch whose decided
 # segments are LIKELY_RATE+ approved (LIKELY_MIN at least), an undecided segment of a video whose note warns of
 # nothing (LIKELY_WARN): of such reviewed segments 97% were approved (99.5% at a batch rate of 95%); the page marks
-# them and approves them all on one confirmed click, never by itself
+# them and approves them all on one confirmed click, never by itself.
+# LIKELY_SOFT (user, 2026-12-27: "Widen it"): warnings that told nothing in such batches. Of 9,644 videos decided in
+# them, the 648 marked before were approved as proposed 92.3% (rejected 2.8%, edited 4.9%); with these warnings let
+# through 2,598 videos, 90.5% (1.7%, 7.8%). Not 'possible ghost': with it 4,101 videos, 86.4% (2.0%, 11.6%)
 LIKELY_RATE, LIKELY_MIN = 0.9, 20
 LIKELY_WARN = re.compile(r'check|\?|walk|sped|ghost|edit|reject|driver|not facing|rear|dusk|night|drone|stopped|cut')
+LIKELY_SOFT = ('possible fades', 'stopped at the kerb?', 'possibly dusk', 'cut at ', 'the camera bobs',
+               'the video skips footage')
 
 
 def likely_videos(plan):
@@ -18551,7 +18557,7 @@ def likely_videos(plan):
         return set()
     return {p['video'] for p in plan if 'entries' in p and not any(
         LIKELY_WARN.search(x) for x in (p.get('note') or '').split('; ')
-        if x and not x.startswith(('stationary', 'vehicle from', 'intro', 'outro', 'locality')))}
+        if x and not x.startswith(('stationary', 'vehicle from', 'intro', 'outro', 'locality') + LIKELY_SOFT))}
 
 
 @lru_cache(maxsize=None)
