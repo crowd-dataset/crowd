@@ -782,7 +782,7 @@ python analysis.py                 # tables, figures and README statistics (YOLO
 python count_detections.py --data /path/to/data   # count the YOLO detections and save the snapshot
 ```
 
-`analysis.py` saves a figure (each of its HTML, PNG and EPS files) only when what it shows changed since it was last saved, as recorded in `figures/figure_hashes.json`, and renders the PNG and EPS files in parallel; an unchanged run takes about a minute. To save every figure again, delete `figures/figure_hashes.json` first.
+`analysis.py` saves a figure (each of its HTML, PNG and EPS files) only when what it shows changed since it was last saved, as recorded in `figures/figure_hashes.json`, and renders the PNG and EPS files in parallel; an unchanged run takes about a minute. The PNG files in `figures/` have 256 colours, which keeps this README light; those in `_output/` are as rendered. To save every figure again, delete `figures/figure_hashes.json` first.
 
 The scripts in `tools/` and `release/` can be run as a file or as a module, and from any folder (they switch to the top folder, where `mapping.csv` and the other files are):
 
