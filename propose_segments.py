@@ -9248,7 +9248,12 @@ def state_town(title, loc, df, description=''):
     state, region, pattern = STATE_CITIES[tuple(loc)]
     at = (float(row['lat']), float(row['lon']))
     # ("Tarrytown New York NY" names the state once; "New York, NY" is the city)
-    title = re.sub(r'\bNew York[\s,]+(?:NY|N\.Y\.|New York)(?![\w\'])', 'New York', title or '')
+    # (capitals read as other titles are written, or "DRIVING BY NY-112, PATCHOGUE, NEW YORK" was the city: of 15
+    # reviewed ones 12 now get the reviewer's town, 3 the other one named; XIK2IAzSN_I, actionnyc4370; user,
+    # 2026-12-27: "Patchogue in title")
+    title = re.sub(r"(?<![\w'’])[A-ZÀ-Þ][A-ZÀ-Þ'’]{2,}(?!\w)", lambda m: m[0].capitalize(), title or '')
+    title = re.sub(r'\bD[AEO]S?\b', lambda m: m[0].lower(), title)
+    title = re.sub(r'\bNew York[\s,]+(?:NY|N\.Y\.|New York)(?![\w\'])', 'New York', title)
     brazil = region.startswith('BR-')
     kinds = ('city', 'town', 'village', *(['municipality'] if brazil else []))
 
@@ -15577,7 +15582,7 @@ def process_channel(url, country, out_dir, pause_s=15, limit=None, download=True
             df = add_video.load_csv(add_video.FILE_PATH)
             in_mapping = mapping_videos(df)
             # (its mask of the old rows fits the new ones no more: every later video of the batch was left without its
-            # town until the end, XIK2IAzSN_I "PATCHOGUE", 1,100 times on the workers; user, 2026-12-27)
+            # town until the end, gETPlRw1Qro "SAYVILLE", 1,100 times on the workers; user, 2026-12-27)
             early = None
         if vid in in_mapping:
             continue
