@@ -2,6 +2,7 @@ import atexit
 import concurrent.futures
 import functools
 import hashlib
+import io
 import json
 import os
 import re
@@ -90,6 +91,20 @@ class _Hashes:
 _hashes = _Hashes()
 
 
+def small_png(data: bytes) -> bytes:
+    """A PNG for the README, which shows about 90 of them: 256 colours (the k-means steps keep small spots of colour,
+    such as flags) make it about a third of the size and look the same. As it is when that would not make it smaller
+    or it has transparent parts."""
+    from PIL import Image
+    image = Image.open(io.BytesIO(data))
+    if image.convert("RGBA").getextrema()[3][0] < 255:
+        return data
+    out = io.BytesIO()
+    image.convert("RGB").quantize(256, method=Image.Quantize.MEDIANCUT, kmeans=3, dither=Image.Dither.NONE).save(
+        out, "PNG", optimize=True)
+    return min(data, out.getvalue(), key=len)
+
+
 class _Renderer:
     """PNG and EPS rendered in RENDER_THREADS threads, each with its own kaleido (a Chromium process), while the
     analysis builds the next figures. wait() waits for all of them (also at exit)."""
@@ -123,8 +138,14 @@ class _Renderer:
                     f.write(self._scope().transform(fig_dict, format="pdf", width=width, height=height))
                 subprocess.run(["pdftops", "-eps", path + ".pdf", path], check=True, capture_output=True)
                 os.remove(path + ".pdf")
+            if ext == "png" and copies:  # _output keeps the image as rendered, figures/ gets the small one
+                data = small_png(data)
             for copy in copies:
-                shutil.copy(path, copy)
+                if ext == "png":
+                    with open(copy, "wb") as f:
+                        f.write(data)
+                else:
+                    shutil.copy(path, copy)
             _hashes.record(name, ext, digest)
         except Exception as e:  # one figure that cannot be saved must not stop the others
             logger.error(f"Could not save {ext} image {name}: {e}")
